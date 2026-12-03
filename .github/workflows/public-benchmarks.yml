@@ -1,0 +1,127 @@
+name: Public selection benchmarks
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - codex/public-selection-benchmarks
+    paths:
+      - .github/workflows/public-benchmarks.yml
+      - scripts/pion-benchmark.py
+      - benchmarks/public/corpus.json
+      - benchmarks/public/crossbeam.Cargo.lock
+      - benchmarks/public/serde-json.Cargo.lock
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: ${{ matrix.label }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: crossbeam-history
+            project: crossbeam
+            mode: history
+            threads: 1
+          - label: crossbeam-guard-debug
+            project: crossbeam
+            mode: regressions
+            case: cc440fb
+            threads: 1
+          - label: serde-json-history
+            project: serde-json
+            mode: history
+            threads: 4
+          - label: serde-json-number-precision
+            project: serde-json
+            mode: regressions
+            case: 738afeb
+            threads: 4
+          - label: serde-json-f32-equality
+            project: serde-json
+            mode: regressions
+            case: 80a5406
+            threads: 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install cargo-nextest
+        run: |
+          archive="$RUNNER_TEMP/cargo-nextest.tar.gz"
+          mkdir -p "$RUNNER_TEMP/pion-nextest"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.148/cargo-nextest-0.9.148-x86_64-unknown-linux-gnu.tar.gz \
+            --output "$archive"
+          printf '%s  %s\n' 223ba936714cc861a9cdedad5a8eb664dfdd69d6fbdf6cea6aa8184f523290dc "$archive" |
+            sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP/pion-nextest" cargo-nextest
+          printf '%s\n' "$RUNNER_TEMP/pion-nextest" >> "$GITHUB_PATH"
+      - name: Build Pion and the compiler wrapper
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup toolchain install nightly-2026-06-04 --profile minimal \
+            --component rust-analyzer --component rustc-dev --component llvm-tools
+          cargo +1.99.1 build --locked --bin cargo-pion
+          cargo +nightly-2026-06-04 build --locked --release --manifest-path driver/Cargo.toml
+      - name: Fetch the pinned public workspace
+        env:
+          PROJECT: ${{ matrix.project }}
+        run: |
+          url="$(jq -er --arg project "$PROJECT" '.[$project].url' benchmarks/public/corpus.json)"
+          anchor="$(jq -er --arg project "$PROJECT" '.[$project].anchor' benchmarks/public/corpus.json)"
+          git init --quiet "$RUNNER_TEMP/upstream"
+          git -C "$RUNNER_TEMP/upstream" fetch --quiet --depth=120 "$url" "$anchor"
+          git -C "$RUNNER_TEMP/upstream" switch --quiet --detach FETCH_HEAD
+      - name: Compare the selections
+        env:
+          PROJECT: ${{ matrix.project }}
+          MODE: ${{ matrix.mode }}
+          CASE: ${{ matrix.case }}
+          TEST_THREADS: ${{ matrix.threads }}
+        run: |
+          if [[ "$MODE" == history ]]; then
+            args=(--fixed-head-history)
+          else
+            args=(--case "$CASE")
+          fi
+          python3 scripts/pion-benchmark.py "$PROJECT" "$RUNNER_TEMP/upstream" \
+            "$PWD/target/debug/cargo-pion" "$RUNNER_TEMP/pion-public" "$MODE" \
+            --compiler-wrapper "$PWD/driver/target/release/pion-rustc" \
+            --optional-path-edges --index-threads 2 --build-jobs 2 --test-threads "$TEST_THREADS" "${args[@]}"
+      - name: Summarize the measured cases
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            printf '| Revision | Full | Paths + downstream | SCIP | Compiler refs | Failures | Paths / SCIP / compiler misses |\n'
+            printf '| --- | ---: | ---: | ---: | ---: | ---: | --- |\n'
+            for result in "$RUNNER_TEMP/pion-public"/*/summary.json; do
+              [[ -f "$result" ]] || continue
+              jq -r '
+                .methods as $m |
+                (.failures // "—") as $failures |
+                (if .failures == null then "—"
+                 else [$m.path_rules, $m.scip, $m.compiler_refs]
+                      | map(.missed_failures | length | tostring) | join(" / ") end) as $misses |
+                "| \(.base[:7])..\(.head[:7]) | \($m.full.selected) | \($m.path_rules.selected) | \($m.scip.selected) | \($m.compiler_refs.selected) | \($failures) | \($misses) |"
+              ' "$result"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload benchmark evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ matrix.label }}
+          path: |
+            ${{ runner.temp }}/pion-public/path-rules.json
+            ${{ runner.temp }}/pion-public/*/*.json
+            ${{ runner.temp }}/pion-public/*/*.xml
+            ${{ runner.temp }}/pion-public/*/*.log
+            ${{ runner.temp }}/pion-public/*/*.txt
+          if-no-files-found: ignore
+          retention-days: 14

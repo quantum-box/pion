@@ -37,27 +37,28 @@ def main():
     )
     parser.add_argument(
         "--compiler-wrapper", type=Path,
-        help="also replay compiler-reference and integration-test variants with a matching pion-rustc",
+        help="compare compiler references using a matching pion-rustc",
     )
     parser.add_argument(
         "--reuse-scip-from", type=Path, help="reuse indexes from a completed regression replay",
     )
     parser.add_argument("--index-threads", type=int, help="limit rust-analyzer indexing threads")
     parser.add_argument("--build-jobs", type=int, default=8, help="set Cargo's max parallel build jobs")
+    parser.add_argument("--test-threads", type=int, default=8, help="set nextest's max parallel tests")
     args = parser.parse_args()
     profile = corpus[args.project]
     if args.resume and args.mode == "timings":
         parser.error("timing runs require a new output directory for cold builds")
-    if args.compiler_wrapper and args.mode != "regressions":
-        parser.error("--compiler-wrapper applies to regression replays")
+    if args.compiler_wrapper and args.mode != "regressions" and not args.fixed_head_history:
+        parser.error("--compiler-wrapper requires regressions or fixed-head history")
     if args.reuse_scip_from and args.mode != "regressions":
         parser.error("--reuse-scip-from applies to regression replays")
     if args.fixed_head_history and args.mode != "history":
         parser.error("--fixed-head-history applies to historical comparisons")
     if args.index_threads is not None and args.index_threads < 1:
         parser.error("--index-threads must be positive")
-    if args.build_jobs < 1:
-        parser.error("--build-jobs must be positive")
+    if min(args.build_jobs, args.test_threads) < 1:
+        parser.error("--build-jobs and --test-threads must be positive")
     if args.case and (args.mode != "regressions" or set(args.case) - profile["regressions"].keys()):
         parser.error("--case requires regression revisions listed in the project profile")
     repo = args.repo.resolve()
@@ -66,6 +67,7 @@ def main():
         parser.error("write benchmark outputs outside the workspace checkout")
     bench = Benchmark(repo, args.pion.resolve(), output, profile)
     bench.env["CARGO_BUILD_JOBS"] = str(args.build_jobs)
+    bench.nextest.extend(["--test-threads", str(args.test_threads)])
     bench.optional_path_edges = args.optional_path_edges
     bench.index_threads = args.index_threads
     bench.reuse_scip_from = args.reuse_scip_from.resolve() if args.reuse_scip_from else None
@@ -119,8 +121,12 @@ class Benchmark:
         self.index_threads = None
         self.reuse_scip_from = None
         self.fixed_inventory = None
+        self.fixed_compiler_records = None
         self.compiler_wrapper = None
         self.locked = ["--locked"] if profile["locked"] else []
+        self.workspace_args = ["--workspace"]
+        for package in profile.get("exclude", []):
+            self.workspace_args.extend(["--exclude", package])
         self.env = {
             **os.environ, "RUSTUP_TOOLCHAIN": "1.99.1", "RUSTC_WRAPPER": "",
             "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_PROFILE_TEST_DEBUG": "0",
@@ -131,7 +137,7 @@ class Benchmark:
         self.features = []
         self.nextest = [
             "cargo", "nextest", "run", *self.locked, "--no-fail-fast",
-            "--no-tests", "pass", "--user-config-file", "none", "--test-threads", "8",
+            "--no-tests", "pass", "--user-config-file", "none",
             "--status-level", "fail", "--final-status-level", "fail",
         ]
 
@@ -300,17 +306,19 @@ class Benchmark:
             "base_index_size_bytes": index.stat().st_size,
         }
 
-    def compiler_plan(self, directory, base):
+    def record_compiler_references(self, directory, *, compare_plain_check):
         scratch = Path(tempfile.mkdtemp(prefix="compiler-check-", dir=directory))
         refs = scratch / "references"
         refs.mkdir()
-        command = ["cargo", "check", *self.locked, "--workspace", "--all-targets"]
+        command = ["cargo", "check", *self.locked, *self.workspace_args, "--all-targets"]
         if self.features:
             command.extend(["--features", ",".join(self.features)])
-        plain_seconds, _ = self.run(
-            command + ["--target-dir", str(scratch / "plain-target")],
-            directory / "plain-check.log",
-        )
+        plain_seconds = None
+        if compare_plain_check:
+            plain_seconds, _ = self.run(
+                command + ["--target-dir", str(scratch / "plain-target")],
+                directory / "plain-check.log",
+            )
         record_seconds, _ = self.run(
             command + ["--target-dir", str(scratch / "record-target")],
             directory / "record-check.log",
@@ -323,23 +331,37 @@ class Benchmark:
         records = list(refs.glob("*.json"))
         if not records:
             raise ValueError(f"compiler wrapper produced no references in {refs}")
-        plan = directory / "compiler_refs.json"
-        plan_seconds, _ = self.run(
-            self.pion + ["plan", "--base", base, "--refs", str(refs), "--format", "json"],
-            directory / "compiler-plan.log", stdout=plan,
-        )
-        return plan, {
+        return refs, {
             "plain_check": plain_seconds,
             "record_check": record_seconds,
-            "compiler_plan": plan_seconds,
             "record_files": len(records),
             "failed_records": len(list(refs.glob("*.failed"))),
             "record_bytes": sum(record.stat().st_size for record in records),
         }
 
+    def compiler_plan(self, directory, base, *, head=None, reuse_records=False):
+        reused = reuse_records and self.fixed_compiler_records is not None
+        if reused:
+            refs, metrics = self.fixed_compiler_records
+            metrics = {**metrics, "record_check": None}
+        else:
+            refs, metrics = self.record_compiler_references(directory, compare_plain_check=not reuse_records)
+            if reuse_records:
+                self.fixed_compiler_records = (refs, metrics.copy())
+        command = self.pion + ["plan", "--base", base, "--refs", str(refs), "--format", "json"]
+        if head:
+            command.extend(["--head", head])
+        plan = directory / "compiler_refs.json"
+        seconds, _ = self.run(command, directory / "compiler-plan.log", stdout=plan)
+        return plan, {**metrics, "compiler_plan": seconds}
+
     def test(self, directory, label, packages=None, filterset=None, *, target=None):
         if packages == set():
             return {}, 0.0
+        if packages is not None and self.profile.get("workspace_filters"):
+            packages_filter = " | ".join(f"package(={name})" for name in sorted(packages))
+            filterset = f"({packages_filter}) & ({filterset})" if filterset else packages_filter
+            packages = None
         config = directory / f"{label}.toml"
         junit = directory / f"{label}.xml"
         self.save_config(config, junit)
@@ -354,7 +376,7 @@ class Benchmark:
         if features:
             command.extend(["--features", ",".join(features)])
         if packages is None:
-            command.append("--workspace")
+            command.extend(self.workspace_args)
         else:
             members = self.workspace_packages()
             for package in sorted(packages):
@@ -383,7 +405,7 @@ class Benchmark:
     def inventory(self, directory, label, filterset=None):
         output = directory / f"{label}-inventory.json"
         command = [
-            "cargo", "nextest", "list", *self.locked, "--workspace",
+            "cargo", "nextest", "list", *self.locked, *self.workspace_args,
             "--message-format", "json", "--user-config-file", "none",
         ]
         if filterset:
@@ -461,11 +483,16 @@ class Benchmark:
             return
         directory.mkdir(exist_ok=self.resume)
         self.features = [] if regression is None else regression.get("features", [])
+        expected = None if regression is None else regression.get("expected_failures")
+        if expected is not None:
+            expected = {tuple(case) for case in expected}
         print(f"Replaying {head[:7]} ({'regression' if restore else 'historical'})", flush=True)
         if restore:
             clean, _ = self.test(directory, "fixed-positive-control")
             if not clean or any(clean.values()):
                 raise ValueError(f"regression positive control failed: {head}")
+            if expected is not None and not expected <= clean.keys():
+                raise ValueError(f"expected test is absent from the positive control: {head}")
         try:
             if restore:
                 self.restore_production(
@@ -478,7 +505,9 @@ class Benchmark:
             )
             compiler_metrics = None
             if self.compiler_wrapper:
-                plans["compiler_refs"], compiler_metrics = self.compiler_plan(directory, base)
+                plans["compiler_refs"], compiler_metrics = self.compiler_plan(
+                    directory, base, head=None if restore else head, reuse_records=fixed_head is not None,
+                )
             full_run = bool(restore) or self.profile["history_runs_full_suite"]
             full_junit = directory / "full.xml"
             if fixed_head and self.fixed_inventory is not None:
@@ -490,6 +519,10 @@ class Benchmark:
                 full, full_seconds = self.inventory(directory, "full"), None
             if not full:
                 raise ValueError(f"full run did not produce a test inventory: {head}")
+            if expected is not None:
+                actual = {key for key, failed in full.items() if failed}
+                if actual != expected or full.keys() != clean.keys():
+                    raise ValueError(f"regression outcome differs from the expected failures: {sorted(actual)}")
             if fixed_head:
                 self.fixed_inventory = (full, full_junit)
             selection = self.selection(directory, owners, downstream, plans)
@@ -511,6 +544,8 @@ class Benchmark:
                     if audit["observed"] != len(full) or audit["failed"] != sum(full.values()):
                         raise ValueError(f"audit did not read all full outcomes: {label}")
                     if audit["selected"] != len(cases):
+                        if self.profile.get("workspace_filters"):
+                            raise ValueError(f"plan audit and actual nextest selection disagree: {label}")
                         (directory / f"{label}-count-mismatch.txt").write_text(
                             f"Plan audit selected {audit['selected']}, actual nextest ran {len(cases)} tests.\n"
                         )
@@ -533,6 +568,8 @@ class Benchmark:
             if compiler_metrics:
                 report["toolchain"] = self.env["RUSTUP_TOOLCHAIN"]
                 report["compiler_recording"] = compiler_metrics
+                if expected is not None:
+                    report["expected_failures"] = sorted(expected)
             self.save(directory / "summary.json", report)
             print(head[:7], {key: item["selected"] for key, item in methods.items()}, flush=True)
             if full_run:

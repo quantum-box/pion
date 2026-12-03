@@ -47,5 +47,45 @@
       "6689200": {"paths": ["clap_mangen/src/render.rs"]},
       "a9660f4": {"paths": ["clap_builder/src/builder/command.rs", "clap_builder/src/output/usage.rs", "clap_mangen/src/render.rs"]}
     }
+  },
+  "crossbeam": {
+    "url": "https://github.com/crossbeam-rs/crossbeam",
+    "anchor": "4747f7907d053966fa1d9a1b563e1a56fcf24681",
+    "history_count": 8,
+    "history_runs_full_suite": false,
+    "locked": false,
+    "lock_seed": "crossbeam.Cargo.lock",
+    "root_paths": {"src/": "crossbeam", "tests/": "crossbeam"},
+    "exclude": ["benchmarks"],
+    "workspace_filters": true,
+    "timings": [],
+    "regressions": {
+      "cc440fb": {
+        "paths": ["crossbeam-utils/src/sync/sharded_lock.rs"],
+        "expected_failures": [["crossbeam-utils::sharded_lock", "guard_debug"]]
+      }
+    }
+  },
+  "serde-json": {
+    "url": "https://github.com/serde-rs/json",
+    "anchor": "f51fa15a7015c7d02817a46d2db44c899a0016e8",
+    "history_count": 8,
+    "history_runs_full_suite": false,
+    "locked": false,
+    "lock_seed": "serde-json.Cargo.lock",
+    "root_paths": {"src/": "serde_json", "tests/": "serde_json"},
+    "workspace_filters": true,
+    "timings": [],
+    "regressions": {
+      "738afeb": {
+        "paths": ["src/number.rs"],
+        "features": ["serde_json/arbitrary_precision"],
+        "expected_failures": [["serde_json::test", "test_number_from_value_precision"]]
+      },
+      "80a5406": {
+        "paths": ["src/number.rs"],
+        "expected_failures": [["serde_json::test", "test_partialeq_f32_out_of_range"]]
+      }
+    }
   }
 }
