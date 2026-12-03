@@ -483,7 +483,7 @@ fn diagnostic_note(kind: &str) -> &'static str {
 }
 
 fn audit_plan(args: &AuditArgs) -> Result<ExitCode, Failure> {
-    let plan: TestPlan = serde_json::from_str(&std::fs::read_to_string(&args.plan)?)?;
+    let plan = read_saved_plan(&args.plan)?;
     if args.junit.is_empty() && args.libtest.is_empty() {
         return Err("give the results of a full run with --junit or --libtest".into());
     }
