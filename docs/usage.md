@@ -292,6 +292,47 @@ registration. The job summary shows a sample of the details. Save
 `--deny-uncovered` exits with status 2 when a changed file is covered by no
 rule, for callers that gate a deployment on the plan.
 
+## Select verification jobs
+
+Pass `--checks` with a TOML manifest to plan formal verification, model
+checking, or other jobs that have declared inputs. Each path is relative to
+the Git repository root. Files and directories are supported, with a
+directory covering its descendants.
+
+```toml
+[[checks]]
+id = "order-state-model"
+inputs = [
+  { kind = "implementation", path = "crates/orders/src/transition.rs" },
+  { kind = "specification", path = "docs/specs/order-state.md" },
+  { kind = "model", path = "formal/order-state/" },
+  { kind = "build", path = "ci/check-order-state.sh" },
+]
+```
+
+```sh
+cargo pion plan --base "$BASE_SHA" --checks pion-checks.toml --format json > plan.json
+cargo pion render --plan plan.json --format github-output
+cargo pion render --plan plan.json --format github-summary
+cargo pion space --plan plan.json
+```
+
+The saved plan records each job's selection, declared inputs, and the paths
+that explain the decision. The `checks` GitHub Actions output lists the
+selected IDs. Pion Space shows the same decisions and links declared Rust
+files to their source when the workspace map includes them.
+
+A changed declared path selects its job. Missing or untracked inputs and
+jobs with no declared inputs are selected with a reason. Changes to the
+manifest, workspace-wide build inputs, and paths left uncovered by either
+the test plan or the manifest select every registered check. Declare files
+that affect the verifier, including its invocation and build configuration.
+
+When planning for an explicit `--head`, check out that revision for Cargo
+metadata. Pion reads in-repository manifests and checks declared path
+availability in that commit. A manifest passed from outside the repository
+is read from disk.
+
 ## Explore a workspace in 3D
 
 Install pion [from source](#from-source) and run this from a Git checkout of a

@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use clap::{Parser, Subcommand, ValueEnum};
+use pion::checks;
 use pion::git::{self, Revision, Side};
 use pion::lockfile::Lockfile;
 use pion::manifest::ManifestChange;
@@ -110,6 +111,9 @@ struct Selecting {
     /// A directory of API scenario files to select from; repeatable
     #[arg(long = "scenarios", value_name = "DIR")]
     scenario_dirs: Vec<Utf8PathBuf>,
+    /// TOML manifest of verification jobs and their repository inputs
+    #[arg(long, value_name = "FILE")]
+    checks: Option<Utf8PathBuf>,
     /// Keep only the tests of the crates this workspace crate is built from
     /// (itself and its normal and build dependencies), and the scenarios
     /// that belong to one of them. For testing one deployable; repeatable
@@ -871,7 +875,38 @@ fn select(args: &Selecting) -> Result<(ChangeSet, TestPlan), Failure> {
                 .is_some_and(|owner| built_from.contains(owner))
         });
     }
+    if let Some(manifest_path) = &args.checks {
+        select_checks(manifest_path, &repository, head, &changes, &mut plan)?;
+    }
     Ok((changes, plan))
+}
+
+fn select_checks(
+    path: &Utf8Path,
+    repository: &Utf8Path,
+    head: Option<&Revision>,
+    changes: &ChangeSet,
+    plan: &mut TestPlan,
+) -> Result<(), Failure> {
+    let path = path.canonicalize_utf8()?;
+    let repo_path = path
+        .strip_prefix(repository)
+        .ok()
+        .map(|path| RepoPath::parse(path.as_str()))
+        .transpose()?;
+    let text = match (repo_path.as_ref(), head) {
+        (Some(path), Some(head)) => git::file_at(repository, head, path)?.ok_or_else(|| {
+            format!("verification manifest {path} is missing at the planned revision")
+        })?,
+        _ => std::fs::read_to_string(&path)?,
+    };
+    let manifest = checks::Manifest::parse(&text).map_err(|error| format!("{path}: {error}"))?;
+    let mut available = git::tracked_inputs(repository, head, &manifest.paths())?;
+    if head.is_none() {
+        available.retain(|path| checks::available_in_checkout(repository, path));
+    }
+    manifest.select(changes, repo_path.as_ref(), &available, plan);
+    Ok(())
 }
 
 fn print_text(changed_files: Option<usize>, plan: &TestPlan) {
@@ -905,6 +940,17 @@ fn print_text(changed_files: Option<usize>, plan: &TestPlan) {
         say!("\n{scenario}");
         for reason in reasons {
             say!("  {}", describe_scenario(reason));
+        }
+    }
+    for (id, check) in &plan.checks {
+        let status = if check.selected {
+            "selected"
+        } else {
+            "unchanged inputs"
+        };
+        say!("\nverification check {id} ({status})");
+        for reason in &check.reasons {
+            say!("  {reason}");
         }
     }
     if !plan.uncovered.is_empty() {

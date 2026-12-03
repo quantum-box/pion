@@ -112,17 +112,24 @@ One `key=value` line per output, each value on one line:
 
 | Output | Value |
 | --- | --- |
-| `any` | `true` when a test or scenario is selected |
+| `any` | `true` when a test, scenario, or verification check is selected |
 | `packages` | The selected crates, as a JSON array |
 | `filtersets` | Crate → the nextest filterset for that crate, as a JSON object |
 | `filterset` | One filterset for everything; empty when no test is selected |
 | `features` | The features the selected crates need, as a JSON array of `<crate>/<feature>`; pass them to `--features` |
 | `matrix` | `{"include":[{"package":…,"filterset":…,"features":[…]}]}` for `strategy.matrix` |
 | `scenarios` | The selected scenario files, as a JSON array |
+| `checks` | The selected verification check IDs, as a JSON array |
 | `uncovered` | Changed files no rule covers, as a JSON array |
 
-Guard the matrix job with the `packages` output. A scenario-only plan sets
-`any` to `true` and has no crate jobs.
+Guard the matrix job with the `packages` output. Plans with only scenarios
+or verification checks set `any` to `true` and have no crate jobs.
+
+Pass `--checks` in a custom planning step to select declared verification
+jobs. A job can test membership with
+`contains(fromJSON(needs.plan.outputs.checks), 'order-state-model')`.
+Use the [verification manifest](usage.md#select-verification-jobs) to
+declare the inputs and keep the verifier's invocation in the workflow.
 
 An existing job for a single crate can use an expression such as
 `contains(fromJSON(needs.plan.outputs.packages), 'auth')` to decide when to run.

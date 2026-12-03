@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
+use pion::checks;
 use pion::scenario::ScenarioIssue;
 use pion::{PackageName, Reason, RepoPath, Selection, SymbolId, TestName, TestPlan};
 use serde::Serialize;
@@ -10,6 +11,7 @@ pub(crate) struct PlanReview<'a> {
     crates: Vec<CrateReview<'a>>,
     scenarios: Vec<ScenarioReview<'a>>,
     scenario_diagnostics: Vec<ScenarioDiagnosticReview<'a>>,
+    checks: Vec<CheckReview<'a>>,
     uncovered: &'a [RepoPath],
     whole_crates: usize,
     narrowed_tests: usize,
@@ -36,6 +38,14 @@ struct ScenarioReview<'a> {
 struct ScenarioDiagnosticReview<'a> {
     issue: String,
     scenarios: &'a BTreeSet<RepoPath>,
+}
+
+#[derive(Serialize)]
+struct CheckReview<'a> {
+    id: &'a str,
+    selected: bool,
+    inputs: &'a [checks::Input],
+    reasons: Vec<String>,
 }
 
 impl<'a> PlanReview<'a> {
@@ -79,9 +89,21 @@ impl<'a> PlanReview<'a> {
                 reasons: reasons.iter().map(super::describe_scenario).collect(),
             })
             .collect();
+        let mut checks: Vec<_> = plan
+            .checks
+            .iter()
+            .map(|(id, decision)| CheckReview {
+                id,
+                selected: decision.selected,
+                inputs: &decision.inputs,
+                reasons: decision.reasons.iter().map(ToString::to_string).collect(),
+            })
+            .collect();
+        checks.sort_by_key(|check| !check.selected);
         Self {
             crates,
             scenarios,
+            checks,
             scenario_diagnostics: plan
                 .scenario_diagnostics
                 .iter()
@@ -106,6 +128,7 @@ impl<'a> PlanReview<'a> {
         const DIAGNOSTIC_LIMIT: usize = 10;
         const FILES_PER_DIAGNOSTIC: usize = 3;
         const FILE_LIMIT: usize = 20;
+        const CHECK_LIMIT: usize = 20;
         const REASON_LIMIT: usize = 3;
 
         let mut report = String::from("### Pion test plan\n\n");
@@ -235,6 +258,40 @@ impl<'a> PlanReview<'a> {
                 self.scenario_diagnostics.len(),
                 DIAGNOSTIC_LIMIT,
                 "diagnostic groups",
+            );
+        }
+        if !self.checks.is_empty() {
+            let selected = self.checks.iter().filter(|check| check.selected).count();
+            writeln!(
+                report,
+                "\n#### Verification checks · {selected} of {} selected\n",
+                self.checks.len()
+            )
+            .unwrap();
+            for check in self.checks.iter().take(CHECK_LIMIT) {
+                let status = if check.selected {
+                    "selected"
+                } else {
+                    "unchanged inputs"
+                };
+                writeln!(report, "- {} · {status}", code(check.id)).unwrap();
+                for reason in check.reasons.iter().take(REASON_LIMIT) {
+                    writeln!(report, "  - {}", code(reason)).unwrap();
+                }
+                if check.reasons.len() > REASON_LIMIT {
+                    writeln!(
+                        report,
+                        "  - {} more reasons in the saved plan",
+                        check.reasons.len() - REASON_LIMIT
+                    )
+                    .unwrap();
+                }
+            }
+            omitted(
+                &mut report,
+                self.checks.len(),
+                CHECK_LIMIT,
+                "verification checks",
             );
         }
         if !self.uncovered.is_empty() {

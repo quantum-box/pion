@@ -84,6 +84,77 @@ pub fn changed_paths(
         .collect()
 }
 
+/// Resolves declared inputs to Git-visible files or directories. A symlink
+/// or submodule does not resolve to its target through a path declaration.
+pub fn tracked_inputs(
+    repository: &Utf8Path,
+    head: Option<&Revision>,
+    paths: &BTreeSet<&RepoPath>,
+) -> Result<BTreeSet<RepoPath>, GitError> {
+    let names: Vec<_> = paths
+        .iter()
+        .map(|path| path.as_path().as_str())
+        .filter(|path| *path != ".")
+        .collect();
+    let mut found: BTreeSet<_> = paths
+        .iter()
+        .copied()
+        .filter(|path| path.as_path() == ".")
+        .cloned()
+        .collect();
+    if names.is_empty() {
+        return Ok(found);
+    }
+    if let Some(head) = head {
+        let mut args = vec![
+            "--literal-pathspecs",
+            "ls-tree",
+            "-z",
+            "-r",
+            "-t",
+            "--full-tree",
+            &head.0,
+            "--",
+        ];
+        args.extend(names);
+        for entry in run(repository, &args)?.split('\0') {
+            if let Some((mode, path)) = entry.split_once('\t')
+                && matches!(mode.split(' ').next(), Some("100644" | "100755" | "040000"))
+            {
+                let path = RepoPath::parse(path)?;
+                if paths.contains(&path) {
+                    found.insert(path);
+                }
+            }
+        }
+    } else {
+        let mut args = vec!["--literal-pathspecs", "ls-files", "--stage", "-z", "--"];
+        args.extend(names);
+        let output = run(repository, &args)?;
+        for entry in output.split('\0') {
+            let Some((metadata, file)) = entry.split_once('\t') else {
+                continue;
+            };
+            let mut fields = metadata.split(' ');
+            if !matches!(fields.next(), Some("100644" | "100755"))
+                || fields.next_back() != Some("0")
+            {
+                continue;
+            }
+            for ancestor in Utf8Path::new(file)
+                .ancestors()
+                .filter(|path| !path.as_str().is_empty())
+            {
+                let path = RepoPath::parse(ancestor.as_str())?;
+                if paths.contains(&path) {
+                    found.insert(path);
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// Which revision's line numbers a change is expressed in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {

@@ -51,6 +51,7 @@ struct Workspace<'a> {
     edges: Vec<(usize, usize, BTreeSet<&'a str>)>,
     changed_rust_paths: BTreeSet<String>,
     dependency_changes: Option<DependencyChanges>,
+    repository_prefix: Utf8PathBuf,
 }
 
 #[derive(Serialize)]
@@ -113,6 +114,10 @@ pub fn write(
         })
         .collect();
     let mut workspace = build_workspace(root, &metadata.packages, &directories)?;
+    if plan.is_some_and(|plan| !plan.checks.is_empty()) {
+        let repository = pion::git::repository_root(root)?.canonicalize_utf8()?;
+        workspace.repository_prefix = root.strip_prefix(repository)?.to_owned();
+    }
     workspace.changed_rust_paths = changed_rust_paths(root)?;
     let sources = read_sources(root, &directories)?;
     let references = if let Some(path) = scip {
@@ -241,6 +246,7 @@ fn build_workspace<'a>(
         edges,
         changed_rust_paths: BTreeSet::new(),
         dependency_changes: None,
+        repository_prefix: Utf8PathBuf::new(),
     })
 }
 

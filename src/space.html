@@ -215,6 +215,10 @@ aside button, #code-relations button { padding: 4px 8px; text-align: left; overf
   <p id="test-plan-totals"></p>
   <label id="test-plan-crate-label">選定したクレート<select id="test-plan-crate"></select></label>
   <div id="test-plan-crate-detail"></div>
+  <details id="test-plan-checks" hidden>
+    <summary id="test-plan-checks-title"></summary>
+    <ul id="test-plan-checks-list"></ul>
+  </details>
   <details id="test-plan-scenarios" hidden>
     <summary id="test-plan-scenarios-title"></summary>
     <ul id="test-plan-scenarios-list"></ul>
@@ -267,7 +271,7 @@ aside button, #code-relations button { padding: 4px 8px; text-align: left; overf
 <script>
 "use strict";
 const elements = Object.fromEntries(["group","search","crate","mode","kind","structure-view","route","route-label","legend","details","workspace"].map(id => [id, document.getElementById(id)]));
-const {nodes, edges, changed_rust_paths = [], dependency_changes = null} = JSON.parse(elements.workspace.textContent);
+const {nodes, edges, changed_rust_paths = [], dependency_changes = null, repository_prefix = ""} = JSON.parse(elements.workspace.textContent);
 const groups = [...new Set(nodes.map(node => node.group))].sort();
 const colors = Object.fromEntries(groups.map((group,index) =>
   [group,"hsl("+((205+index*137.5)%360)+" 75% 73%)"]));
@@ -1022,13 +1026,62 @@ function planSymbol(value) {
   const [,,crate,,...descriptor] = value.split(" ");
   return crate+"::"+descriptor.join(" ");
 }
+function renderVerificationChecks(checks) {
+  if (!checks.length) return;
+  const selectedCount = checks.filter(check => check.selected).length;
+  document.getElementById("test-plan-checks").hidden = false;
+  document.getElementById("test-plan-checks-title").textContent =
+    "検証ジョブ "+selectedCount+" / "+checks.length+" 件を選定";
+  const list = document.getElementById("test-plan-checks-list");
+  const inputKinds = {implementation:"実装",specification:"仕様",model:"モデル",build:"ビルド構成"};
+  const locations = new Map();
+  for (const [index, files] of Object.entries(sourcePayload)) {
+    const manifest = nodes[index].path;
+    const crateDirectory = manifest.slice(0,manifest.lastIndexOf("/") + 1);
+    for (const path of Object.keys(files)) {
+      const repoPath = (repository_prefix ? repository_prefix+"/" : "")+crateDirectory+path;
+      locations.set(repoPath,{crate:Number(index),path,line:1});
+    }
+  }
+  for (const check of checks) {
+    const item = document.createElement("li");
+    const detail = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.append(planCode(check.id),check.selected ? " · 実行対象" : " · 入力に変更なし");
+    detail.append(summary);
+    if (check.reasons.length) detail.append(planList(check.reasons.map(planCode)));
+    if (check.inputs.length) {
+      const inputs = planList(check.inputs.map(input => {
+        const row = document.createElement("span");
+        row.append(inputKinds[input.kind]+" · ",planCode(input.path));
+        const target = locations.get(input.path);
+        if (target) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = "ソースを開く";
+          button.onclick = () => {
+            jumpToReference(target);
+            sourceUI["source-title"].focus({preventScroll:true});
+          };
+          row.append(" ",button);
+        }
+        return row;
+      }));
+      inputs.setAttribute("aria-label","検証ジョブの宣言された入力");
+      detail.append(inputs);
+    }
+    item.append(detail);
+    list.append(item);
+  }
+}
 function renderTestPlan() {
   if (!testPlan) return;
-  const {crates,scenarios,scenario_diagnostics,uncovered,whole_crates,narrowed_tests,traced_in_whole_crates} = testPlan;
+  const {crates,scenarios,scenario_diagnostics,checks,uncovered,whole_crates,narrowed_tests,traced_in_whole_crates} = testPlan;
   document.getElementById("test-plan-totals").textContent =
     crates.length+" クレート（全件実行 "+whole_crates+"） · 個別選定 "+narrowed_tests+
     " テスト · APIシナリオ "+scenarios.length+" 件 · 選定対象外 "+uncovered.length+" ファイル"+
     (traced_in_whole_crates ? " · 全件実行のうち参照を辿れたテスト "+traced_in_whole_crates+" 件" : "");
+  renderVerificationChecks(checks);
   const select = document.getElementById("test-plan-crate");
   document.getElementById("test-plan-crate-label").hidden = !crates.length;
   for (const [index, crate] of crates.entries()) {
