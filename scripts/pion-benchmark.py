@@ -7,10 +7,12 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 import time
 import xml.etree.ElementTree as ET
 
 CORPUS = Path(__file__).resolve().parents[1] / "benchmarks/public/corpus.json"
+RECORDS_TOOLCHAIN = "nightly-2026-06-04"
 
 
 def main():
@@ -25,10 +27,37 @@ def main():
         "--resume", action="store_true", help="skip finished historical or regression replays"
     )
     parser.add_argument("--case", action="append", help="limit regression replay to these commit prefixes")
+    parser.add_argument(
+        "--fixed-head-history", action="store_true",
+        help="measure cumulative diffs from each base to the pinned head",
+    )
+    parser.add_argument(
+        "--optional-path-edges", action="store_true",
+        help="include declared optional dependencies in the frozen downstream path rule",
+    )
+    parser.add_argument(
+        "--compiler-wrapper", type=Path,
+        help="also replay compiler-reference and integration-test variants with a matching pion-rustc",
+    )
+    parser.add_argument(
+        "--reuse-scip-from", type=Path, help="reuse indexes from a completed regression replay",
+    )
+    parser.add_argument("--index-threads", type=int, help="limit rust-analyzer indexing threads")
+    parser.add_argument("--build-jobs", type=int, default=8, help="set Cargo's max parallel build jobs")
     args = parser.parse_args()
     profile = corpus[args.project]
     if args.resume and args.mode == "timings":
         parser.error("timing runs require a new output directory for cold builds")
+    if args.compiler_wrapper and args.mode != "regressions":
+        parser.error("--compiler-wrapper applies to regression replays")
+    if args.reuse_scip_from and args.mode != "regressions":
+        parser.error("--reuse-scip-from applies to regression replays")
+    if args.fixed_head_history and args.mode != "history":
+        parser.error("--fixed-head-history applies to historical comparisons")
+    if args.index_threads is not None and args.index_threads < 1:
+        parser.error("--index-threads must be positive")
+    if args.build_jobs < 1:
+        parser.error("--build-jobs must be positive")
     if args.case and (args.mode != "regressions" or set(args.case) - profile["regressions"].keys()):
         parser.error("--case requires regression revisions listed in the project profile")
     repo = args.repo.resolve()
@@ -36,6 +65,13 @@ def main():
     if output.is_relative_to(repo):
         parser.error("write benchmark outputs outside the workspace checkout")
     bench = Benchmark(repo, args.pion.resolve(), output, profile)
+    bench.env["CARGO_BUILD_JOBS"] = str(args.build_jobs)
+    bench.optional_path_edges = args.optional_path_edges
+    bench.index_threads = args.index_threads
+    bench.reuse_scip_from = args.reuse_scip_from.resolve() if args.reuse_scip_from else None
+    if args.compiler_wrapper:
+        bench.compiler_wrapper = args.compiler_wrapper.resolve()
+        bench.env["RUSTUP_TOOLCHAIN"] = RECORDS_TOOLCHAIN
     if bench.git("status", "--porcelain"):
         parser.error("a clean checkout is required")
     branch = bench.git("branch", "--show-current").strip()
@@ -59,9 +95,10 @@ def main():
             if len(revisions) != profile["history_count"]:
                 raise ValueError("fetch more of the workspace's history")
             for revision in revisions:
-                bench.replay(revision)
+                bench.replay(revision, fixed_head=anchor if args.fixed_head_history else None)
         elif args.mode == "regressions":
-            for revision in args.case or profile["regressions"]:
+            compiler_cases = profile.get("compiler_variant_cases") if args.compiler_wrapper else None
+            for revision in args.case or compiler_cases or profile["regressions"]:
                 bench.replay(revision, regression=profile["regressions"][revision])
         else:
             bench.time_runs()
@@ -78,6 +115,11 @@ class Benchmark:
         self.pion = [str(pion), "pion"]
         self.output = output
         self.profile = profile
+        self.optional_path_edges = False
+        self.index_threads = None
+        self.reuse_scip_from = None
+        self.fixed_inventory = None
+        self.compiler_wrapper = None
         self.locked = ["--locked"] if profile["locked"] else []
         self.env = {
             **os.environ, "RUSTUP_TOOLCHAIN": "1.99.1", "RUSTC_WRAPPER": "",
@@ -113,14 +155,15 @@ class Benchmark:
     def git(self, *args):
         return subprocess.check_output(["git", *args], cwd=self.repo, text=True)
 
-    def run(self, args, log, *, stdout=None, accepted=(0,)):
+    def run(self, args, log, *, stdout=None, accepted=(0,), env=None):
         started = time.perf_counter()
+        env = self.env if env is None else env
         with log.open("w") as stream:
             if stdout is None:
-                process = subprocess.run(args, cwd=self.repo, env=self.env, stdout=stream, stderr=stream)
+                process = subprocess.run(args, cwd=self.repo, env=env, stdout=stream, stderr=stream)
             else:
                 with stdout.open("w") as result:
-                    process = subprocess.run(args, cwd=self.repo, env=self.env, stdout=result, stderr=stream)
+                    process = subprocess.run(args, cwd=self.repo, env=env, stdout=result, stderr=stream)
         seconds = time.perf_counter() - started
         if process.returncode not in accepted:
             raise RuntimeError(f"{args} returned {process.returncode}; see {log}")
@@ -143,7 +186,7 @@ class Benchmark:
         dev = {name: set() for name in members}
         for name, package in members.items():
             for dependency in package["dependencies"]:
-                if dependency["name"] in members and not dependency["optional"]:
+                if dependency["name"] in members and (self.optional_path_edges or not dependency["optional"]):
                     edges = dev if dependency["kind"] == "dev" else direct
                     edges[name].add(dependency["name"])
 
@@ -185,15 +228,30 @@ class Benchmark:
         downstream = {consumer for owner in owners for consumer in self.rules["downstream"][owner]}
         return owners, downstream
 
-    def prepare(self, directory, base, *, head=None):
+    def prepare(self, directory, base, *, head=None, shared_index=None):
         listed = directory / "changed-paths.txt"
         start = time.perf_counter()
         changed = self.git("diff", "--name-only", "--no-renames", base, "--").splitlines()
         owners, downstream = self.path_packages(changed)
         path_seconds = time.perf_counter() - start
         listed.write_text("\n".join(changed) + "\n")
-        index = directory / "index.scip"
-        index_seconds = self.build_index(index)
+        if shared_index:
+            shared_index.parent.mkdir(exist_ok=True)
+        index = shared_index or directory / "index.scip"
+        if shared_index and shared_index.is_file():
+            index_seconds = None
+        elif self.reuse_scip_from:
+            donor = self.reuse_scip_from / directory.name
+            report = json.loads((donor / "summary.json").read_text())
+            if (
+                report["head"] != base or report["changed_paths"] != changed
+                or report.get("features", []) != self.features
+            ):
+                raise ValueError(f"SCIP replay snapshot differs from {donor}")
+            index = donor / "index.scip"
+            index_seconds = None
+        else:
+            index_seconds = self.build_index(index)
         common = self.pion + ["plan", "--base", base, "--format", "json"]
         if head:
             common.extend(["--head", head])
@@ -209,13 +267,14 @@ class Benchmark:
         return owners, downstream, plans, durations
 
     def build_index(self, index):
-        if self.features:
-            config = index.parent / "rust-analyzer.json"
-            self.save(config, {"cargo": {"features": self.features}})
-            command = [
-                "rust-analyzer", "scip", str(self.repo), "--output", str(index),
-                "--config-path", str(config),
-            ]
+        if self.features or self.index_threads:
+            command = ["rust-analyzer", "scip", str(self.repo), "--output", str(index)]
+            if self.features:
+                config = index.parent / "rust-analyzer.json"
+                self.save(config, {"cargo": {"features": self.features}})
+                command.extend(["--config-path", str(config)])
+            if self.index_threads:
+                command.extend(["--num-threads", str(self.index_threads)])
         else:
             command = self.pion + ["index", "--output", str(index)]
         seconds, _ = self.run(command, index.with_suffix(".build.log"))
@@ -239,6 +298,43 @@ class Benchmark:
         return plan, {
             "base_index": index_seconds, "scip_base_plan": plan_seconds,
             "base_index_size_bytes": index.stat().st_size,
+        }
+
+    def compiler_plan(self, directory, base):
+        scratch = Path(tempfile.mkdtemp(prefix="compiler-check-", dir=directory))
+        refs = scratch / "references"
+        refs.mkdir()
+        command = ["cargo", "check", *self.locked, "--workspace", "--all-targets"]
+        if self.features:
+            command.extend(["--features", ",".join(self.features)])
+        plain_seconds, _ = self.run(
+            command + ["--target-dir", str(scratch / "plain-target")],
+            directory / "plain-check.log",
+        )
+        record_seconds, _ = self.run(
+            command + ["--target-dir", str(scratch / "record-target")],
+            directory / "record-check.log",
+            env={
+                **self.env,
+                "RUSTC_WORKSPACE_WRAPPER": str(self.compiler_wrapper),
+                "PION_REFS_DIR": str(refs),
+            },
+        )
+        records = list(refs.glob("*.json"))
+        if not records:
+            raise ValueError(f"compiler wrapper produced no references in {refs}")
+        plan = directory / "compiler_refs.json"
+        plan_seconds, _ = self.run(
+            self.pion + ["plan", "--base", base, "--refs", str(refs), "--format", "json"],
+            directory / "compiler-plan.log", stdout=plan,
+        )
+        return plan, {
+            "plain_check": plain_seconds,
+            "record_check": record_seconds,
+            "compiler_plan": plan_seconds,
+            "record_files": len(records),
+            "failed_records": len(list(refs.glob("*.failed"))),
+            "record_bytes": sum(record.stat().st_size for record in records),
         }
 
     def test(self, directory, label, packages=None, filterset=None, *, target=None):
@@ -331,6 +427,17 @@ class Benchmark:
             selection[mode] = (packages, filter_file.read_text().strip())
         return selection
 
+    @staticmethod
+    def retain_integration_tests(selection):
+        scip_packages, expression = selection["scip"]
+        graph_packages, _ = selection["cargo_graph"]
+        if not graph_packages:
+            return scip_packages, expression
+        protected_packages = " | ".join(f"package(={name})" for name in sorted(graph_packages))
+        protected = f"kind(test) & ({protected_packages})"
+        filterset = f"({expression}) | ({protected})" if scip_packages else protected
+        return scip_packages | graph_packages, filterset
+
     def restore_production(self, parent, paths, *, retain_inline_tests):
         for name in paths:
             if not retain_inline_tests:
@@ -344,12 +451,12 @@ class Benchmark:
                 raise ValueError(f"missing inline test module: {name}")
             path.write_text(production + marker + tests)
 
-    def replay(self, revision, *, regression=None):
+    def replay(self, revision, *, regression=None, fixed_head=None):
         restore = () if regression is None else regression["paths"]
-        self.git("switch", "--detach", revision)
+        self.git("switch", "--detach", fixed_head or revision)
         head = self.git("rev-parse", "HEAD").strip()
-        parent = self.git("rev-parse", "HEAD^1").strip()
-        directory = self.output / head[:7]
+        parent = self.git("rev-parse", f"{revision}^1").strip()
+        directory = self.output / revision[:7]
         if self.resume and (directory / "summary.json").exists():
             return
         directory.mkdir(exist_ok=self.resume)
@@ -365,15 +472,29 @@ class Benchmark:
                     parent, restore, retain_inline_tests=regression.get("keep_inline_tests", False),
                 )
             base = head if restore else parent
-            owners, downstream, plans, durations = self.prepare(directory, base, head=None if restore else head)
+            shared_index = self.output / fixed_head[:7] / "index.scip" if fixed_head else None
+            owners, downstream, plans, durations = self.prepare(
+                directory, base, head=None if restore else head, shared_index=shared_index,
+            )
+            compiler_metrics = None
+            if self.compiler_wrapper:
+                plans["compiler_refs"], compiler_metrics = self.compiler_plan(directory, base)
             full_run = bool(restore) or self.profile["history_runs_full_suite"]
-            if full_run:
+            full_junit = directory / "full.xml"
+            if fixed_head and self.fixed_inventory is not None:
+                full, full_junit = self.fixed_inventory
+                full_seconds = None
+            elif full_run:
                 full, full_seconds = self.test(directory, "full")
             else:
                 full, full_seconds = self.inventory(directory, "full"), None
             if not full:
                 raise ValueError(f"full run did not produce a test inventory: {head}")
+            if fixed_head:
+                self.fixed_inventory = (full, full_junit)
             selection = self.selection(directory, owners, downstream, plans)
+            if self.compiler_wrapper:
+                selection["scip_with_integration"] = self.retain_integration_tests(selection)
             methods = {}
             for label, (packages, expression) in selection.items():
                 if label == "full":
@@ -386,7 +507,7 @@ class Benchmark:
                 if set(cases) - set(full):
                     raise ValueError(f"selected run produced tests absent from full: {label}")
                 if full_run and label in plans:
-                    audit = self.audit(directory, label, plans[label], directory / "full.xml")
+                    audit = self.audit(directory, label, plans[label], full_junit)
                     if audit["observed"] != len(full) or audit["failed"] != sum(full.values()):
                         raise ValueError(f"audit did not read all full outcomes: {label}")
                     if audit["selected"] != len(cases):
@@ -400,7 +521,8 @@ class Benchmark:
                 }
             report = {
                 "head": head, "base": base,
-                "title": self.git("log", "-1", "--format=%s").strip(),
+                "title": self.git("log", "-1", "--format=%s", revision).strip(),
+                "sample_revision": revision if fixed_head else head,
                 "reverted_paths": list(restore),
                 "features": self.features,
                 "changed_paths": (directory / "changed-paths.txt").read_text().splitlines(),
@@ -408,6 +530,9 @@ class Benchmark:
                 "failures": sum(full.values()) if full_run else None,
                 "seconds": durations, "methods": methods,
             }
+            if compiler_metrics:
+                report["toolchain"] = self.env["RUSTUP_TOOLCHAIN"]
+                report["compiler_recording"] = compiler_metrics
             self.save(directory / "summary.json", report)
             print(head[:7], {key: item["selected"] for key, item in methods.items()}, flush=True)
             if full_run:

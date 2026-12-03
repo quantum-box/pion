@@ -8,6 +8,7 @@
     "locked": true,
     "root_paths": {"crates/core/": "ripgrep", "tests/": "ripgrep"},
     "timings": ["3e85c6c", "4961cab"],
+    "compiler_variant_cases": ["b466c0b", "3860ead"],
     "regressions": {
       "3e85c6c": {"paths": ["crates/printer/src/standard.rs"]},
       "9c49a25": {"paths": ["crates/printer/src/util.rs"], "features": ["ripgrep/pcre2"]},

@@ -116,8 +116,8 @@ simulated change to non-test code selected **5 tests with SCIP** and **9 with
 compiler references**. [Benchmark details](docs/usage.md#benchmark).
 
 The [public benchmarks](docs/benchmarks.md) compare Pion with path rules on
-ripgrep, regex, and clap. They report selection size, missed failures, and
-runtime with fresh and reusable indexes.
+ripgrep, regex, and clap. They cover single commits and cumulative diffs,
+reproduced regressions, and runtime with fresh and reusable indexes.
 
 pion is early-stage. Keep a full-suite run in CI and use `cargo pion audit`
 to find failures the plan missed. [Audit a full run](docs/usage.md#checking-the-selection).

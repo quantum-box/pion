@@ -20,6 +20,28 @@ For each workspace, the benchmark takes the most recent first-parent commits tha
 
 The owner path rule maps a changed file to a crate by prefix. The downstream path rule also runs every crate that depends on the owner according to a table frozen at the pinned revision. The table follows required normal and build dependencies, plus each crate's own required development dependencies. The path rules send shared or unclassified changes to the full suite and skip recognized standalone docs and licenses. Both models are defined for this benchmark. Pion resolves each revision's Cargo graph, and the SCIP mode then uses a rust-analyzer index from that revision to select individual tests.
 
+## Cumulative changes against a fixed head
+
+For each of the 40 single-commit samples, this comparison retains its original base and moves the head to the pinned workspace revision. The benchmark reuses one head index and test inventory per workspace. These cumulative ranges measure how selection changes as diffs include more commits.
+
+| Workspace | Ranges | Full suite | Owner paths | Paths + downstream | Pion Cargo | Pion SCIP | SCIP reduction |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| ripgrep | 16 | 21,680 | 20,932 | 20,932 | 20,932 | 20,465 | 2.2% |
+| regex | 12 | 6,900 | 6,659 | 6,805 | 6,805 | 6,740 | 1.0% |
+| clap | 12 | 16,932 | 16,775 | 16,901 | 16,901 | 16,653 | 1.5% |
+
+Across all 40 ranges, SCIP selected **43,858** tests versus **44,638** with downstream paths, a **1.7%** reduction. For the widest range in each workspace, both selected the entire suite.
+
+## Optional dependencies in path rules
+
+The same commit inventories also support a wider path baseline. This variant includes all declared optional dependencies in the frozen downstream table, regardless of feature activation. The table sums the runnable tests in the resulting packages. Its counts are derived from the saved inventories or JUnit reports.
+
+| Workspace | Paths with required edges | Paths with all declared edges | Pion SCIP |
+| --- | ---: | ---: | ---: |
+| ripgrep | 10,710 | 10,710 | 4,125 |
+| regex | 4,054 | 4,590 | 2,672 |
+| clap | 11,123 | 11,123 | 10,672 |
+
 ## Reintroduced regressions
 
 | Workspace | Replays | Failures in full run | Owner paths missed | Paths + downstream missed | Pion Cargo missed | Pion SCIP missed |
@@ -31,6 +53,24 @@ The owner path rule maps a changed file to a crate by prefix. The downstream pat
 Each replay starts from a passing upstream fix. The benchmark restores the original production code while preserving the upstream regression tests, then runs the full suite and each selection. A miss is a failed test in the full run that the selection did not catch. The comparison uses the nextest binary ID and test name. The ripgrep #3503 replay enables PCRE2 so its regression test exercises the failing path.
 
 In [ripgrep #3630](https://github.com/BurntSushi/ripgrep/pull/3630), downstream paths caught the color-output regression with 607 tests. SCIP ran 140 tests and missed the integration test that launches rg as a child process. In [regex #1394](https://github.com/rust-lang/regex/pull/1394), SCIP caught the parser reuse regression with 170 tests. The downstream path rule ran 222 tests and Pion Cargo ran 487.
+
+## Compiler references and integration-test retention
+
+Two ripgrep regressions were replayed again on nightly-2026-06-04. The cases cover three prior SCIP misses and a control where SCIP caught all five failures. The compiler-reference variant records references during a fresh Cargo check. The integration-test variant keeps the SCIP selection and every nextest integration test in the crates selected by Pion's Cargo graph. All methods run their tests with the same nightly toolchain on the same regressed source. SCIP reuses the indexes from the Rust 1.99.1 replays of those exact source changes.
+
+| Ripgrep regression | Full failures | SCIP tests | SCIP missed | SCIP + integration tests | SCIP + integration missed | Compiler refs tests | Compiler refs missed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [b466c0b](https://github.com/BurntSushi/ripgrep/commit/b466c0b8e53b2f59ca80e611f62f7d5a91a8be5d) | 3 | 110 | 3 | 444 | 2 | 1,131 | 0 |
+| [3860ead](https://github.com/BurntSushi/ripgrep/commit/3860ead1e5b8ea614ef417b28f8e0ab869ab91f4) | 5 | 612 | 0 | 612 | 0 | 632 | 0 |
+
+For b466c0b, retaining integration tests caught the failing CLI test. The two macro-generated unit tests still escaped the selection. The compiler-reference plan selected all three failures and ran 1,131 of the 1,258 runnable tests.
+
+| Ripgrep regression | Plain Cargo check | Cargo check with recording | Compiler plan | Records | Record size |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [b466c0b](https://github.com/BurntSushi/ripgrep/commit/b466c0b8e53b2f59ca80e611f62f7d5a91a8be5d) | 155.65 s | 134.16 s | 2.66 s | 29 | 9.90 MB |
+| [3860ead](https://github.com/BurntSushi/ripgrep/commit/3860ead1e5b8ea614ef417b28f8e0ab869ab91f4) | 155.40 s | 134.71 s | 2.30 s | 29 | 10.00 MB |
+
+The paired checks used separate empty target directories and a shared download cache. Each check was measured once while other work ran on the machine. The elapsed difference includes host variation.
 
 ## Time and index reuse
 
@@ -51,11 +91,11 @@ In [ripgrep #3630](https://github.com/BurntSushi/ripgrep/pull/3630), downstream 
 | [clap 3443000](https://github.com/clap-rs/clap/commit/34430008f695f43d37364ce47cce5156febb1c52) | Pion SCIP head | 96 | 1.29 s | 13.23 s | 0.678 s | 36.87 s |
 | [clap 3443000](https://github.com/clap-rs/clap/commit/34430008f695f43d37364ce47cce5156febb1c52) | Pion SCIP base | 96 | 1.25 s | 13.80 s | 0.863 s | 60.19 s |
 
-Nextest times include the build and test command. Warm times are medians of three rounds after a priming run for each method. Cold times come from one run per method with an empty Cargo target directory and a populated download cache. Planning and indexing were measured separately. The base-index runs use the index of the parent commit and execute the selected tests on the head commit. The timing samples share a machine with other work, so small differences are noisy. Runner setup, index transfer and other CI jobs are outside the measurement. In the sample of two diffs, the base and head indexes selected identical test identities within each workspace, 213 in regex and 96 in clap.
+Nextest times include the build and test command. Warm times are medians of three rounds after a priming run for each method. Cold times come from one run per method with an empty Cargo target directory and a populated download cache. Planning and indexing were measured separately. The base-index runs use the index of the parent commit and execute the selected tests on the head commit. The timing samples share a machine with other work, so small differences are noisy. Runner setup, index transfer and other CI jobs are outside the measurement. In the two base-index comparisons, the base and head indexes selected identical test identities within each workspace, 213 in regex and 96 in clap.
 
 ## Reproduce
 
-The measurements used Pion 0.1.9 at [48297ba](https://github.com/quantum-box/pion/commit/48297ba67d3d1c2033a8749ff4b569cfd0dd158c), Rust and rust-analyzer 1.99.1, and cargo-nextest 0.9.148 on an Apple M5 Pro with 64 GB RAM. Cargo and nextest used eight workers each. The saved [corpus](../benchmarks/public/corpus.json) pins the workspaces and cases. Its regex lockfile seed records the registry resolution used in the benchmark. Cargo can adjust workspace entries when checking out earlier regex revisions.
+The measurements used Pion 0.1.9 at [48297ba](https://github.com/quantum-box/pion/commit/48297ba67d3d1c2033a8749ff4b569cfd0dd158c), Rust and rust-analyzer 1.99.1, and cargo-nextest 0.9.148 on an Apple M5 Pro with 64 GB RAM. Nextest used eight test threads. Cargo used up to eight build jobs, with two for the compiler-reference replays. The saved [corpus](../benchmarks/public/corpus.json) pins the workspaces and cases. The regex lockfile seed records the registry resolution used in the benchmark. Cargo can adjust workspace entries when checking out earlier regex revisions.
 
 From a Pion checkout, build the CLI and clone the workspace you want to measure. Use a clean, disposable clone with enough history for the pinned revision and its parents. The script leaves the per-revision inventories or JUnit reports, plans, filters and timings in the specified output directory.
 
@@ -69,4 +109,16 @@ python3 scripts/pion-benchmark.py regex /tmp/pion-bench-regex "$binary" /tmp/pio
 python3 scripts/pion-benchmark.py regex /tmp/pion-bench-regex "$binary" /tmp/pion-regex-timings timings
 ```
 
-The per-revision measurements are available for [ripgrep](../benchmarks/public/ripgrep.json), [regex](../benchmarks/public/regex.json), and [clap](../benchmarks/public/clap.json). See [shadow CI](shadow-ci.md) for comparisons with full test outcomes in a pull request.
+For cumulative ranges, add `--fixed-head-history` to the history command. For the broader path baseline, add `--optional-path-edges`. Use a fresh output directory for each configuration. To replay the additional ripgrep variants, build the matching compiler wrapper and supply it to the regression command.
+
+```sh
+rustup component add rustc-dev llvm-tools rust-analyzer --toolchain nightly-2026-06-04
+cargo +nightly-2026-06-04 build --locked --release --manifest-path driver/Cargo.toml
+git clone https://github.com/BurntSushi/ripgrep.git /tmp/pion-bench-ripgrep
+wrapper="$(pwd)/driver/target/release/pion-rustc"
+python3 scripts/pion-benchmark.py ripgrep /tmp/pion-bench-ripgrep "$binary" /tmp/pion-ripgrep-scip regressions
+python3 scripts/pion-benchmark.py ripgrep /tmp/pion-bench-ripgrep "$binary" /tmp/pion-ripgrep-variants regressions \
+  --compiler-wrapper "$wrapper" --reuse-scip-from /tmp/pion-ripgrep-scip --build-jobs 2
+```
+
+The per-revision measurements are available for [ripgrep](../benchmarks/public/ripgrep.json), [regex](../benchmarks/public/regex.json), and [clap](../benchmarks/public/clap.json). The [cumulative ranges](../benchmarks/public/cumulative.json) use the same pinned heads. The [optional-edge comparison](../benchmarks/public/optional-path-edges.json) and [compiler-reference replays](../benchmarks/public/ripgrep-compiler-variants.json) include their respective per-case data. See [shadow CI](shadow-ci.md) for comparisons with full test outcomes in a pull request.
