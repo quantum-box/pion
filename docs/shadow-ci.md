@@ -12,6 +12,9 @@ includes compilation and testing. The comparison subtracts the time to build
 the SCIP index and compute the plan as well as the selected run time. It measures
 one test job on one runner. Other jobs, runner queue time, CLI installation, and
 doctests are outside the comparison.
+In this repository's CI, `--fixture-manifest` also builds the Rust integration
+test fixture's index once for both runs. Its time is recorded separately as
+`fixture_index`.
 
 Download the `pion-shadow` artifact to inspect `plan.json`, `measurements.json`,
 the audit, and the JUnit reports. `audit.json` contains the number of tests

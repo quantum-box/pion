@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import shlex
 import subprocess
@@ -12,14 +13,14 @@ import time
 import xml.etree.ElementTree as ET
 
 
-def run(command, *, output=None, exit_codes=(0,)):
+def run(command, *, output=None, exit_codes=(0,), env=None):
     print("+", shlex.join(command), file=sys.stderr, flush=True)
     started = time.monotonic()
     if output is None:
-        process = subprocess.run(command, stdout=sys.stderr, check=False)
+        process = subprocess.run(command, stdout=sys.stderr, check=False, env=env)
     else:
         with output.open("w", encoding="utf-8") as stream:
-            process = subprocess.run(command, stdout=stream, check=False)
+            process = subprocess.run(command, stdout=stream, check=False, env=env)
     seconds = round(time.monotonic() - started, 3)
     if process.returncode not in exit_codes:
         raise subprocess.CalledProcessError(process.returncode, command)
@@ -86,12 +87,25 @@ def compare(args, output, scratch):
     if features:
         nextest += ["--features", ",".join(features)]
 
+    test_env = os.environ.copy()
+    test_env.pop("PION_NARROWING_FIXTURE_INDEX", None)
+    if args.fixture_manifest:
+        fixture_index = scratch / "fixture.scip"
+        seconds["fixture_index"] = run(
+            pion + [
+                "index", "--manifest-path", args.fixture_manifest,
+                "--output", str(fixture_index),
+            ],
+        )
+        test_env["PION_NARROWING_FIXTURE_INDEX"] = str(fixture_index)
+
     seconds["full"] = run(
         nextest + [
             "--workspace", "--profile", "pion-shadow-full",
             "--target-dir", str(scratch / "full-target"),
         ],
         exit_codes=(0, 100),
+        env=test_env,
     )
     full = audit(pion, plan, output / "full.xml", output / "audit.json")
     if full["observed"] == 0:
@@ -99,6 +113,7 @@ def compare(args, output, scratch):
 
     seconds["selected"] = 0
     actual_selected = 0
+    selected_failures = 0
     if plan_data["crates"]:
         filter_file = scratch / "filter.txt"
         run(pion + ["render", "--plan", str(plan), "--format", "nextest"], output=filter_file)
@@ -110,11 +125,14 @@ def compare(args, output, scratch):
                 "--target-dir", str(scratch / "selected-target"), "-E", filterset,
             ],
             exit_codes=(0, 100),
+            env=test_env,
         )
         if (output / "selected.xml").is_file():
-            actual_selected = audit(
+            selected_run = audit(
                 pion, plan, output / "selected.xml", output / "selected-audit.json",
-            )["observed"]
+            )
+            actual_selected = selected_run["observed"]
+            selected_failures = selected_run["failed"]
 
     measured = {
         "base": base,
@@ -122,6 +140,7 @@ def compare(args, output, scratch):
         "features": features,
         "test_outcomes": full,
         "selected_run_outcomes": actual_selected,
+        "selected_run_failures": selected_failures,
         "seconds": seconds,
         "full_minus_selector_and_selected_seconds": round(
             seconds["full"] - seconds["index"] - seconds["plan"] - seconds["selected"], 3
@@ -152,6 +171,9 @@ def main():
     parser.add_argument("--base", required=True)
     parser.add_argument("--out", type=Path, required=True, help="a new report directory")
     parser.add_argument("--pion", default="cargo-pion", help="path to the Pion executable")
+    parser.add_argument(
+        "--fixture-manifest", help="prebuild Pion's Rust test fixture index from this Cargo.toml",
+    )
     args = parser.parse_args()
     output = args.out.resolve()
     output.mkdir(parents=True)
