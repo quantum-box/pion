@@ -121,6 +121,26 @@ jobs:
             --compiler-wrapper "$baseline_dir/driver/target/release/pion-rustc" \
             --reuse-scip-from "$RUNNER_TEMP/pion-public" \
             --optional-path-edges --index-threads 2 --build-jobs 2 --test-threads "$TEST_THREADS" --case "$CASE"
+      - name: Verify the paired serde_json results
+        if: matrix.compare_baseline
+        env:
+          CASE: ${{ matrix.case }}
+        run: |
+          jq --exit-status --slurpfile before "$RUNNER_TEMP/pion-before/$CASE/summary.json" '
+            $before[0] as $b |
+            .head == $b.head and .features == $b.features and .failures == 1 and
+            .changed_paths == $b.changed_paths and
+            .expected_failures == $b.expected_failures and
+            .methods.full.selected == $b.methods.full.selected and
+            .methods.path_rules.selected == $b.methods.path_rules.selected and
+            .methods.path_rules.missed_failures == [] and
+            .compiler_recording.failed_records == 0 and $b.compiler_recording.failed_records == 0 and
+            .methods.compiler_refs.selected < .methods.full.selected and
+            ([ $b.methods.scip, $b.methods.compiler_refs ] |
+              all(.selected == 0 and (.missed_failures | length) == 1)) and
+            ([ .methods.scip, .methods.compiler_refs ] |
+              all(.selected > 0 and .missed_failures == []))
+          ' "$RUNNER_TEMP/pion-public/$CASE/summary.json"
       - name: Summarize the measured cases
         if: ${{ !cancelled() }}
         run: |

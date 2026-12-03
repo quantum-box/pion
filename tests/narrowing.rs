@@ -217,6 +217,22 @@ fn a_handler_selects_only_the_scenarios_that_request_it() {
 }
 
 #[test]
+fn an_attributed_production_edit_with_no_runnable_references_falls_back() {
+    let fixture = Fixture::load();
+    let plan = fixture.plan_edit("core/src/lib.rs", "pub fn core()");
+
+    assert_eq!(selected(&plan), ["fx-api: *", "fx-auth: *", "fx-core: *"]);
+    let core = fixture.graph.package("fx-core").unwrap();
+    assert_eq!(
+        plan.crates[&core].reasons,
+        [Reason::FellBack {
+            cause: FallbackCause::NoRunnableReferences,
+        }]
+    );
+    assert_eq!(scenarios(&plan), ["sign_in.yaml", "sign_up.yaml"]);
+}
+
+#[test]
 fn a_scenario_runs_when_its_route_constant_or_registration_changes() {
     let fixture = Fixture::load();
     for line in ["const SIGN_IN_PATH", ".route(SIGN_IN_PATH"] {

@@ -249,6 +249,10 @@ impl<'a> ReferenceReach<'a> {
 }
 
 impl ReferenceGraph {
+    pub(crate) fn selection_level(&self) -> SelectionLevel {
+        self.level
+    }
+
     /// Builds the graph from an index of the workspace `graph` describes.
     /// Files no workspace crate owns are left out.
     pub fn build(index: &Index, graph: &WorkspaceGraph) -> Self {
