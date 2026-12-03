@@ -211,6 +211,15 @@ struct AuditArgs {
     /// A log with the output of `cargo test`, such as a CI job log
     #[arg(long)]
     libtest: Vec<Utf8PathBuf>,
+    /// Output the full-run counts and the missed failures
+    #[arg(long, value_enum, default_value_t = AuditFormat::Text)]
+    format: AuditFormat,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum AuditFormat {
+    Text,
+    Json,
 }
 
 #[derive(clap::Args)]
@@ -487,17 +496,22 @@ fn audit_plan(args: &AuditArgs) -> Result<ExitCode, Failure> {
         let log = String::from_utf8_lossy(&std::fs::read(path)?).into_owned();
         outcomes.extend(audit::read_libtest(&log));
     }
-    let failed = outcomes.iter().filter(|outcome| outcome.failed).count();
-    let misses = audit::missed(&plan, &outcomes);
-    say!(
-        "{} test(s) ran, {failed} failed, {} failure(s) the plan did not select",
-        outcomes.len(),
-        misses.len()
-    );
-    for miss in &misses {
-        say!("  {} {}", miss.package, miss.test);
+    let report = audit::summarize(&plan, &outcomes);
+    match args.format {
+        AuditFormat::Text => {
+            say!(
+                "{} test(s) ran, {} failed, {} failure(s) the plan did not select",
+                report.observed,
+                report.failed,
+                report.missed.len()
+            );
+            for miss in &report.missed {
+                say!("  {} {}", miss.package, miss.test);
+            }
+        }
+        AuditFormat::Json => say!("{}", serde_json::to_string_pretty(&report)?),
     }
-    Ok(if misses.is_empty() {
+    Ok(if report.missed.is_empty() {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
