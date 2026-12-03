@@ -12,6 +12,8 @@ on:
       - benchmarks/public/crossbeam.Cargo.lock
       - benchmarks/public/crossbeam-guard-debug.patch
       - benchmarks/public/serde-json.Cargo.lock
+      - src/**
+      - driver/**
 
 permissions:
   contents: read
@@ -21,6 +23,8 @@ jobs:
     name: ${{ matrix.label }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    env:
+      BASELINE: 26f021a42c4ab4ec72d15d111e87cbcff59efd05
     strategy:
       fail-fast: false
       matrix:
@@ -43,14 +47,17 @@ jobs:
             mode: regressions
             case: 738afeb
             threads: 4
+            compare_baseline: true
           - label: serde-json-f32-equality
             project: serde-json
             mode: regressions
             case: 80a5406
             threads: 4
+            compare_baseline: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Install cargo-nextest
         run: |
@@ -95,22 +102,45 @@ jobs:
             "$PWD/target/debug/cargo-pion" "$RUNNER_TEMP/pion-public" "$MODE" \
             --compiler-wrapper "$PWD/driver/target/release/pion-rustc" \
             --optional-path-edges --index-threads 2 --build-jobs 2 --test-threads "$TEST_THREADS" "${args[@]}"
+      - name: Replay with baseline Pion on the same runner
+        if: matrix.compare_baseline
+        env:
+          PROJECT: ${{ matrix.project }}
+          CASE: ${{ matrix.case }}
+          TEST_THREADS: ${{ matrix.threads }}
+        run: |
+          baseline_dir="$RUNNER_TEMP/pion-baseline"
+          git worktree add --detach "$baseline_dir" "$BASELINE"
+          (
+            cd "$baseline_dir"
+            cargo +1.99.1 build --locked --bin cargo-pion
+            cargo +nightly-2026-06-04 build --locked --release --manifest-path driver/Cargo.toml
+          )
+          python3 scripts/pion-benchmark.py "$PROJECT" "$RUNNER_TEMP/upstream" \
+            "$baseline_dir/target/debug/cargo-pion" "$RUNNER_TEMP/pion-before" regressions \
+            --compiler-wrapper "$baseline_dir/driver/target/release/pion-rustc" \
+            --reuse-scip-from "$RUNNER_TEMP/pion-public" \
+            --optional-path-edges --index-threads 2 --build-jobs 2 --test-threads "$TEST_THREADS" --case "$CASE"
       - name: Summarize the measured cases
         if: ${{ !cancelled() }}
         run: |
           {
-            printf '| Revision | Full | Paths + downstream | SCIP | Compiler refs | Failures | Paths / SCIP / compiler misses |\n'
-            printf '| --- | ---: | ---: | ---: | ---: | ---: | --- |\n'
-            for result in "$RUNNER_TEMP/pion-public"/*/summary.json; do
-              [[ -f "$result" ]] || continue
-              jq -r '
+            printf '| Pion | Revision | Full | Paths + downstream | SCIP | Compiler refs | Failures | Paths / SCIP / compiler misses |\n'
+            printf '| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |\n'
+            for replay in pion-before pion-public; do
+              revision="$GITHUB_SHA"
+              [[ "$replay" != pion-before ]] || revision="$BASELINE"
+              for result in "$RUNNER_TEMP/$replay"/*/summary.json; do
+                [[ -f "$result" ]] || continue
+                jq -r --arg pion "${revision:0:7}" '
                 .methods as $m |
                 (.failures // "—") as $failures |
                 (if .failures == null then "—"
                  else [$m.path_rules, $m.scip, $m.compiler_refs]
                       | map(.missed_failures | length | tostring) | join(" / ") end) as $misses |
-                "| \(.base[:7])..\(.head[:7]) | \($m.full.selected) | \($m.path_rules.selected) | \($m.scip.selected) | \($m.compiler_refs.selected) | \($failures) | \($misses) |"
-              ' "$result"
+                "| \($pion) | \(.base[:7])..\(.head[:7]) | \($m.full.selected) | \($m.path_rules.selected) | \($m.scip.selected) | \($m.compiler_refs.selected) | \($failures) | \($misses) |"
+                ' "$result"
+              done
             done
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload benchmark evidence
@@ -124,5 +154,19 @@ jobs:
             ${{ runner.temp }}/pion-public/*/*.xml
             ${{ runner.temp }}/pion-public/*/*.log
             ${{ runner.temp }}/pion-public/*/*.txt
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload paired serde_json evidence
+        if: ${{ matrix.compare_baseline && !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ matrix.label }}-paired
+          path: |
+            ${{ runner.temp }}/pion-before/*/*.json
+            ${{ runner.temp }}/pion-before/*/*.xml
+            ${{ runner.temp }}/pion-before/*/*.log
+            ${{ runner.temp }}/pion-before/*/compiler-check-*/references/*.json
+            ${{ runner.temp }}/pion-public/*/index.scip
+            ${{ runner.temp }}/pion-public/*/compiler-check-*/references/*.json
           if-no-files-found: ignore
           retention-days: 14
