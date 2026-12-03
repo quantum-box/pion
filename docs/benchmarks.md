@@ -93,6 +93,27 @@ The paired checks used separate empty target directories and a shared download c
 
 Nextest times include the build and test command. Warm times are medians of three rounds after a priming run for each method. Cold times come from one run per method with an empty Cargo target directory and a populated download cache. Planning and indexing were measured separately. The base-index runs use the index of the parent commit and execute the selected tests on the head commit. The timing samples share a machine with other work, so small differences are noisy. Runner setup, index transfer and other CI jobs are outside the measurement. In the two base-index comparisons, the base and head indexes selected identical test identities within each workspace, 213 in regex and 96 in clap.
 
+## GitHub Actions results on Crossbeam and serde_json
+
+These measurements ran on GitHub-hosted Ubuntu 24.04 x64 runners with Rust nightly-2026-06-04. Each workspace contributes eight cumulative diffs ending at its pinned head. A single SCIP index, compiler recording and nextest inventory describe each head. The path baseline follows a frozen table including all declared optional workspace edges.
+
+| Workspace | Ranges | Full | Paths + downstream | SCIP | Compiler refs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Crossbeam](https://github.com/quantum-box/pion/actions/runs/47100258912/job/144231838286) | 8 | 5,320 | 5,320 | 4,344 | 4,545 |
+| [serde_json](https://github.com/quantum-box/pion/actions/runs/47100258912/job/144231838765) | 8 | 1,152 | 1,152 | 1,152 | 1,152 |
+
+Each regression uses the same compiled workspace and feature set for all methods. The fixed revision passes the full suite. The restored revision fails exactly the upstream regression test in an otherwise identical test inventory. The serde_json selections were executed directly. Crossbeam's selections were evaluated using nextest's filtered test inventories and the outcomes of the actual full run. The Crossbeam replay restores the old formatting bodies while keeping the fixed type bounds, and excludes the workspace's benchmark package. The serde_json number-precision replay enables arbitrary precision.
+
+| Regression | Full failures | Path tests | Path misses | SCIP tests | SCIP misses | Compiler ref tests | Compiler ref misses |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Crossbeam cc440fb](https://github.com/quantum-box/pion/actions/runs/47100258912/job/144231838816) | 1 | 659 | 0 | 0 | 1 | 1 | 0 |
+| [serde_json 738afeb](https://github.com/quantum-box/pion/actions/runs/47100258912/job/144231838828) | 1 | 147 | 0 | 0 | 1 | 0 | 1 |
+| [serde_json 80a5406](https://github.com/quantum-box/pion/actions/runs/47100258912/job/144231838983) | 1 | 141 | 0 | 0 | 1 | 0 | 1 |
+
+Compiler references selected only the failing Crossbeam test. Both reference methods selected zero tests for the two serde_json replays. The compiler wrapper produced records without failure markers in all five jobs.
+
+The [CI workflow](../.github/workflows/public-benchmarks.yml) defines the jobs and uploads the plans, outcomes and logs. The [recorded results](../benchmarks/public/ci-new-workspaces.json) identify the source revisions and CI jobs. The [Crossbeam inverse patch](../benchmarks/public/crossbeam-guard-debug.patch) records the exact formatting changes.
+
 ## Reproduce
 
 The measurements used Pion 0.1.9 at [48297ba](https://github.com/quantum-box/pion/commit/48297ba67d3d1c2033a8749ff4b569cfd0dd158c), Rust and rust-analyzer 1.99.1, and cargo-nextest 0.9.148 on an Apple M5 Pro with 64 GB RAM. Nextest used eight test threads. Cargo used up to eight build jobs, with two for the compiler-reference replays. The saved [corpus](../benchmarks/public/corpus.json) pins the workspaces and cases. The regex lockfile seed records the registry resolution used in the benchmark. Cargo can adjust workspace entries when checking out earlier regex revisions.
