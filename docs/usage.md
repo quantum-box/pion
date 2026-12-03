@@ -395,7 +395,8 @@ query and fragment. Results include scenarios skipped by this change and are
 ordered by the number of distinct files per reason. Missing GraphQL resolvers
 include the field name, and incomplete requests preserve any fields read.
 Files that cannot be read and plans without a reference graph also have their
-own reasons.
+own reasons. The GitHub summary and `pion space --plan` show these diagnostic
+groups alongside the selection.
 
 ## Reference levels for function-body edits
 
