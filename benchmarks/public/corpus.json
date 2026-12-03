@@ -62,6 +62,8 @@
     "regressions": {
       "cc440fb": {
         "paths": ["crossbeam-utils/src/sync/sharded_lock.rs"],
+        "inverse_patch": "crossbeam-guard-debug.patch",
+        "verify_by_inventory": true,
         "expected_failures": [["crossbeam-utils::sharded_lock", "guard_debug"]]
       }
     }

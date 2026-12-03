@@ -10,6 +10,7 @@ on:
       - scripts/pion-benchmark.py
       - benchmarks/public/corpus.json
       - benchmarks/public/crossbeam.Cargo.lock
+      - benchmarks/public/crossbeam-guard-debug.patch
       - benchmarks/public/serde-json.Cargo.lock
 
 permissions:
@@ -32,7 +33,7 @@ jobs:
             project: crossbeam
             mode: regressions
             case: cc440fb
-            threads: 1
+            threads: 4
           - label: serde-json-history
             project: serde-json
             mode: history

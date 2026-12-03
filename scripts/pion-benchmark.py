@@ -473,6 +473,17 @@ class Benchmark:
                 raise ValueError(f"missing inline test module: {name}")
             path.write_text(production + marker + tests)
 
+    def reintroduce_regression(self, parent, case):
+        paths = case["paths"]
+        if "inverse_patch" in case:
+            patch = CORPUS.parent / case["inverse_patch"]
+            touched = self.git("apply", "--numstat", str(patch)).splitlines()
+            if {entry.split("\t")[-1] for entry in touched} != set(paths):
+                raise ValueError(f"inverse patch touches unexpected paths: {patch}")
+            self.git("apply", str(patch))
+        else:
+            self.restore_production(parent, paths, retain_inline_tests=case.get("keep_inline_tests", False))
+
     def replay(self, revision, *, regression=None, fixed_head=None):
         restore = () if regression is None else regression["paths"]
         self.git("switch", "--detach", fixed_head or revision)
@@ -486,6 +497,7 @@ class Benchmark:
         expected = None if regression is None else regression.get("expected_failures")
         if expected is not None:
             expected = {tuple(case) for case in expected}
+        verify_by_inventory = bool(regression and regression.get("verify_by_inventory"))
         print(f"Replaying {head[:7]} ({'regression' if restore else 'historical'})", flush=True)
         if restore:
             clean, _ = self.test(directory, "fixed-positive-control")
@@ -495,9 +507,7 @@ class Benchmark:
                 raise ValueError(f"expected test is absent from the positive control: {head}")
         try:
             if restore:
-                self.restore_production(
-                    parent, restore, retain_inline_tests=regression.get("keep_inline_tests", False),
-                )
+                self.reintroduce_regression(parent, regression)
             base = head if restore else parent
             shared_index = self.output / fixed_head[:7] / "index.scip" if fixed_head else None
             owners, downstream, plans, durations = self.prepare(
@@ -532,7 +542,7 @@ class Benchmark:
             for label, (packages, expression) in selection.items():
                 if label == "full":
                     cases, seconds = full, full_seconds
-                elif restore:
+                elif restore and not verify_by_inventory:
                     cases, seconds = self.test(directory, label, packages, expression)
                 else:
                     cases = self.listed_selection(directory, label, full, packages, expression)
@@ -562,6 +572,7 @@ class Benchmark:
                 "features": self.features,
                 "changed_paths": (directory / "changed-paths.txt").read_text().splitlines(),
                 "observed_by": "junit" if full_run else "nextest-list",
+                "selection_evidence": "nextest-list" if not restore or verify_by_inventory else "executed",
                 "failures": sum(full.values()) if full_run else None,
                 "seconds": durations, "methods": methods,
             }
@@ -570,6 +581,8 @@ class Benchmark:
                 report["compiler_recording"] = compiler_metrics
                 if expected is not None:
                     report["expected_failures"] = sorted(expected)
+                if regression and "inverse_patch" in regression:
+                    report["inverse_patch"] = regression["inverse_patch"]
             self.save(directory / "summary.json", report)
             print(head[:7], {key: item["selected"] for key, item in methods.items()}, flush=True)
             if full_run:
