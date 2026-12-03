@@ -471,6 +471,6 @@ workspace with 172 crates and about 16,000 tests.
 | API scenarios selected, median of 178 | 46 | 35 |
 | Crates the crate-level plan would run in full, median | 6 | 6 |
 
-The compiler records select somewhat more tests and leave fewer changes with
-no test at all: they follow calls the index cannot see. Neither has been
-checked against real failures yet.
+The compiler records selected more tests in this line sample. See the
+[public workspace benchmarks](benchmarks.md) for replays of known regressions
+and the paired serde_json results.

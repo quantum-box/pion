@@ -114,6 +114,24 @@ Compiler references selected only the failing Crossbeam test. Both reference met
 
 The [CI workflow](../.github/workflows/public-benchmarks.yml) defines the jobs and uploads the plans, outcomes and logs. The [recorded results](../benchmarks/public/ci-new-workspaces.json) identify the source revisions and CI jobs. The [Crossbeam inverse patch](../benchmarks/public/crossbeam-guard-debug.patch) records the exact formatting changes.
 
+## serde_json before and after the reference fixes
+
+The [paired GitHub Actions run](https://github.com/quantum-box/pion/actions/runs/47103673350) replayed both serde_json regressions with Pion `26f021a` and `844ac16`. For each case both revisions shared one Ubuntu 24.04 runner, the same checkout and feature configuration, and one SCIP index. Each Pion revision recorded fresh compiler references with its matching wrapper. Nextest executed each selection and the full suite. The fixed upstream commits passed, and restoring only `src/number.rs` reproduced one known failing test per case.
+
+Each cell reports **tests selected / failures missed**.
+
+| Regression | Paths + downstream, before → after | SCIP, before → after | Compiler refs, before → after |
+| --- | ---: | ---: | ---: |
+| Number precision (`738afeb`, `arbitrary_precision`) | 147 / 0 → 147 / 0 | 0 / 1 → 147 / 0 | 0 / 1 → 117 / 0 |
+| f32 equality (`80a5406`, default features) | 141 / 0 → 141 / 0 | 0 / 1 → 141 / 0 | 0 / 1 → 26 / 0 |
+| Total across both replays | 288 / 0 → 288 / 0 | 0 / 2 → 288 / 0 | 0 / 2 → 143 / 0 |
+
+Compiler references caught both failures with 50.3% fewer test executions than downstream paths. The reduction was 20.4% for number precision and 81.6% for f32 equality.
+
+The precision change is inside the local `deserialize_any!` macro. Its generated methods were disconnected from the changed macro definition. In the f32 equality case, SCIP connects `as_f32` to `eq_f32` but gives no call path from the macro-generated `PartialEq` implementations to the comparison assertions. The compiler knew the generated implementations, but Pion recorded only explicit method calls and paths, leaving out overloaded operators inside `assert_eq!` and `assert_ne!`. It also discarded references to items in the integration target `tests/test.rs`, whose crate name `test` collided with the sysroot crate's name. That removed edges from the test bodies to their runnable descriptors.
+
+The compiler wrapper now records the links from macro definitions to generated items and resolves overloaded binary operators. It checks where a same-named crate came from before filtering sysroot references. The SCIP plan uses the Cargo dependency scope when an attributed production edit leaves the plan empty. In these single-package replays that fallback runs the full suite. The [paired results](../benchmarks/public/ci-serde-json-before-after.json) include the failing test identities, the compiler paths to both tests, and the CI jobs.
+
 ## Reproduce
 
 The measurements used Pion 0.1.9 at [48297ba](https://github.com/quantum-box/pion/commit/48297ba67d3d1c2033a8749ff4b569cfd0dd158c), Rust and rust-analyzer 1.99.1, and cargo-nextest 0.9.148 on an Apple M5 Pro with 64 GB RAM. Nextest used eight test threads. Cargo used up to eight build jobs, with two for the compiler-reference replays. The saved [corpus](../benchmarks/public/corpus.json) pins the workspaces and cases. The regex lockfile seed records the registry resolution used in the benchmark. Cargo can adjust workspace entries when checking out earlier regex revisions.
