@@ -2,7 +2,7 @@
 //! output directory is shared between trials, the source directory is not.
 //! This isolates edits, not the effects of running an untrusted test suite.
 use std::fs;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -196,26 +196,7 @@ impl Trial {
             cmd.process_group(0);
         }
         let start = Instant::now();
-        let mut child = cmd.spawn()?;
-        let exit = loop {
-            if let Some(status) = child.try_wait()? {
-                break Some(status);
-            }
-            if start.elapsed() >= self.timeout {
-                #[cfg(unix)]
-                let _ = Command::new("/bin/kill")
-                    .args(["-KILL", &format!("-{}", child.id())])
-                    .status();
-                #[cfg(windows)]
-                let _ = Command::new("taskkill")
-                    .args(["/T", "/F", "/PID", &child.id().to_string()])
-                    .status();
-                let _ = child.kill();
-                child.wait()?;
-                break None;
-            }
-            std::thread::sleep(Duration::from_millis(30));
-        };
+        let exit = wait_for_trial(cmd.spawn()?, start, self.timeout)?;
         let text = fs::read(&log)?;
         let text = String::from_utf8_lossy(&text);
         let mut tests = Vec::new();
@@ -254,8 +235,58 @@ impl Trial {
     }
 }
 
+fn wait_for_trial(
+    mut child: Child,
+    start: Instant,
+    timeout: Duration,
+) -> std::io::Result<Option<ExitStatus>> {
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        if start.elapsed() >= timeout {
+            // Cargo leads a private group. End option parsing before the
+            // negative group ID so procps kill also stops the test binaries.
+            #[cfg(unix)]
+            let _ = Command::new("/bin/kill")
+                .args(["-KILL", "--", &format!("-{}", child.id())])
+                .status();
+            #[cfg(windows)]
+            let _ = Command::new("taskkill")
+                .args(["/T", "/F", "/PID", &child.id().to_string()])
+                .status();
+            let _ = child.kill();
+            child.wait()?;
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
 impl Drop for Trial {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.dir);
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn timeout_stops_other_processes_in_the_trial_group() {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+
+    // Put two direct children in the same group so we can reap both and
+    // distinguish group termination from just killing the leader.
+    let leader = Command::new("sleep")
+        .arg("5")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let mut worker = Command::new("sleep")
+        .arg("5")
+        .process_group(leader.id().try_into().unwrap())
+        .spawn()
+        .unwrap();
+    let exit = wait_for_trial(leader, Instant::now(), Duration::ZERO).unwrap();
+    assert!(exit.is_none());
+    assert_eq!(worker.wait().unwrap().signal(), Some(9));
 }

@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::Value;
 
@@ -9,12 +9,19 @@ struct Repository(PathBuf);
 
 impl Repository {
     fn new() -> Self {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("pion-checks-{}-{stamp}", std::process::id()));
-        fs::create_dir(&root).unwrap();
+        // Parallel tests can read the same clock tick. Reserve each directory
+        // exclusively, also skipping leftovers from a previous process.
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let root = loop {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path =
+                std::env::temp_dir().join(format!("pion-checks-{}-{id}", std::process::id()));
+            match fs::create_dir(&path) {
+                Ok(()) => break path,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("could not create {}: {e}", path.display()),
+            }
+        };
         let repo = Self(root);
         for (path, text) in [
             (
