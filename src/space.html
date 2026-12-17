@@ -111,7 +111,7 @@ canvas:active { cursor: grabbing; }
 #scene-controls #browse-insights:hover { background: #38618b; }
 #scene .filters { margin: 0; pointer-events: auto; }
 #change-file-label { grid-column: span 2; }
-#change-file-label:has(+ [hidden]) { grid-column: 1 / -1; }
+#change-crate-label[hidden] + #change-file-label { grid-column: 1 / -1; }
 #scene #scene-toolbar { padding: 0; }
 #scene .scene-actions { padding: 4px; gap: 4px; pointer-events: auto; }
 #scene .scene-footer {
@@ -260,6 +260,7 @@ aside button, #code-relations button { padding: 4px 8px; text-align: left; overf
 <label>クレート<select id="crate"></select></label>
 <label>分析<select id="mode"><option value="direct">直接依存</option><option value="impact">変更の波及範囲</option><option value="upstream">間接依存先</option></select></label>
 <label>構造の表示<select id="structure-view"><option value="all">構造と参照</option><option value="tree">ディレクトリ構造</option><option value="review">レイヤーの逆向き参照</option><option value="changes">差分レビュー</option></select></label>
+<label id="change-crate-label" hidden>変更クレート<select id="change-crate"><option value="">まとめて表示</option></select></label>
 <label id="change-file-label" hidden>変更ファイル<select id="change-file"><option value="">変更全体</option></select></label>
 <label id="change-edge-label" hidden>表示する参照<select id="change-edge"><option value="all">周辺の依存を含む</option><option value="delta">増減した依存のみ</option></select></label>
 <label><span>依存種別</span><select id="kind"><option value="normal">通常依存</option><option value="all">通常・開発・ビルド</option></select></label>

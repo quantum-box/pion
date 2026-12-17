@@ -144,6 +144,7 @@ let matches = new Set<number>();
 let points: IndexedPoint[] = [];
 let visiblePoints: (HitPoint & { index: number })[] = [];
 let visibleFilePoints: (HitPoint & { file: ChangeMark; isChanged?: boolean })[] = [];
+let visibleChangeCrates: (HitPoint & { index: number; count: number })[] = [];
 let visibleDirectories: (HitPoint & { entry: DirectoryMark })[] = [];
 let visibleReviewEdges: ReviewEdge[] = [];
 let visibleEdges: (CrateEdge | LocalEdge)[] = [];
@@ -352,6 +353,13 @@ function buildWorkspaceFileGraph() {
   const affected = new Set([...changed, ...changeConnections.flatMap(([from, to]) => [from, to])]);
   const affectedCrates = new Set([...affected].map((id) => changeMarks[id].crate));
   for (const id of changed) changeFile.add(new Option(changeMarks[id].label, String(id)));
+  const changedPerCrate = new Map<number, number>();
+  for (const id of changed) {
+    const { crate } = changeMarks[id];
+    if (crate !== null) changedPerCrate.set(crate, (changedPerCrate.get(crate) ?? 0) + 1);
+  }
+  for (const [crate, count] of [...changedPerCrate].sort(([, a], [, b]) => b - a))
+    changeCrate.add(new Option(nodes[crate].name + "（変更 " + count + "）", String(crate)));
   return {
     marks,
     connections,
@@ -522,22 +530,118 @@ const changeFile = byId("change-file", "select");
 const changeFileLabel = byId("change-file-label", "label");
 const changeEdge = byId("change-edge", "select");
 const changeEdgeLabel = byId("change-edge-label", "label");
+const changeCrate = byId("change-crate", "select");
+const changeCrateLabel = byId("change-crate-label", "label");
 changeFile.onchange = changeEdge.onchange = draw;
+changeCrate.onchange = () => {
+  changeFile.value = "";
+  fitChangeView();
+};
+// A large change opens as one bubble per crate. Choosing a crate or a file
+// narrows it to the changed files and their direct neighbours.
 function currentChangeScope() {
   const single = changeFile.value !== "";
+  const crate = changeCrate.value === "" ? null : Number(changeCrate.value);
   const onlyDeltas = changeEdge.value === "delta";
-  if (!single && !onlyDeltas) return workspaceFileGraph;
-  const id = Number(changeFile.value);
   const { changeMarks } = workspaceFileGraph;
-  const changed = single ? new Set([id]) : workspaceFileGraph.changed;
+  let { changed } = workspaceFileGraph;
+  if (single) changed = new Set([Number(changeFile.value)]);
+  else if (crate !== null) changed = new Set([...changed].filter((id) => changeMarks[id].crate === crate));
   const changeConnections = workspaceFileGraph.changeConnections.filter(
-    ([from, to, kind]) => (!single || from === id || to === id) && (!onlyDeltas || kind)
+    ([from, to, kind]) => (changed.has(from) || changed.has(to)) && (!onlyDeltas || kind)
   );
   const affected = new Set([...changed, ...changeConnections.flatMap(([from, to]) => [from, to])]);
   const affectedCrates = new Set([...affected].map((file) => changeMarks[file].crate));
-  return { changeMarks, changed, affected, affectedCrates, changeConnections };
+  const summary = !single && crate === null && changeConnections.length > DENSE_EDGES;
+  return { changeMarks, changed, affected, affectedCrates, changeConnections, summary };
+}
+function drawChangeSummary(scope: ReturnType<typeof currentChangeScope>) {
+  const { changeMarks: marks, changed, affectedCrates, changeConnections } = scope;
+  const counts = new Map<number, number>();
+  for (const id of changed) {
+    const { crate } = marks[id];
+    if (crate !== null) counts.set(crate, (counts.get(crate) ?? 0) + 1);
+  }
+  const links = new Map<string, [number, number, number]>();
+  for (const [from, to] of changeConnections) {
+    const [a, b] = [marks[from].crate, marks[to].crate];
+    if (a === null || b === null || a === b) continue;
+    const link = links.get(a + ":" + b);
+    if (link) link[2]++;
+    else links.set(a + ":" + b, [a, b, 1]);
+  }
+  const most = Math.max(1, ...[...links.values()].map(([, , count]) => count));
+  const largest = Math.max(1, ...counts.values());
+  const radius = (crate: number) => (counts.has(crate) ? 4 + 18 * Math.sqrt(counts.get(crate)! / largest) : 3);
+  // Lay the crates flat on a ring, most changed first, with the busiest one in
+  // the middle. The 3D map stacks packages behind each other.
+  const crates = [...affectedCrates]
+    .filter((crate): crate is number => crate !== null)
+    .sort((a, b) => (counts.get(b) ?? 0) - (counts.get(a) ?? 0) || nodes[a].name.localeCompare(nodes[b].name));
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  // Keep the ring and its names clear of the controls and the footer.
+  const center = { x: width * 0.4, y: height * 0.5 };
+  const ring = Math.min(width * 0.24, height * 0.23);
+  const hub = (counts.get(crates[0]) ?? 0) > 2 * (counts.get(crates[1]) ?? 0) ? crates[0] : null;
+  const around = crates.filter((crate) => crate !== hub);
+  const angles = new Map(around.map((crate, i) => [crate, -Math.PI / 2 + (2 * Math.PI * i) / around.length]));
+  const at = (crate: number): Projection => {
+    const angle = angles.get(crate);
+    const [x, y] = angle === undefined ? [0, 0] : [Math.cos(angle) * ring, Math.sin(angle) * ring];
+    return { x: center.x + x, y: center.y + y, distance: 0, perspective: 1 };
+  };
+  ctx.setLineDash([]);
+  for (const [a, b, count] of [...links.values()].sort(([, , x], [, , y]) => x - y)) {
+    const share = count / most;
+    ctx.globalAlpha = 0.12 + 0.7 * share;
+    ctx.lineWidth = 0.8 + 5 * Math.sqrt(share);
+    ctx.strokeStyle = "#8fc0f0";
+    const [from, to] = [at(a), at(b)];
+    ctx.beginPath();
+    ctx.moveTo(from.x, from.y);
+    ctx.quadraticCurveTo(center.x + (from.x + to.x - 2 * center.x) * 0.2, center.y + (from.y + to.y - 2 * center.y) * 0.2, to.x, to.y);
+    ctx.stroke();
+  }
+  for (const crate of crates) {
+    const count = counts.get(crate) ?? 0;
+    const r = radius(crate);
+    const point = at(crate);
+    drawMarker(point, r, count ? "#ffca82" : "#9dbbdf", count ? 1 : 0.6, count > 0);
+    visibleChangeCrates.push({ ...point, radius: r, index: crate, count });
+  }
+  // Names point away from the centre so neighbours on the ring do not collide.
+  ctx.lineWidth = 3;
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = "#07111f";
+  ctx.globalAlpha = 1;
+  for (const point of visibleChangeCrates) {
+    const name = nodes[point.index].name + (point.count ? " · " + point.count : "");
+    const angle = angles.get(point.index);
+    ctx.font = (point.count ? "600 " : "") + "12px system-ui";
+    ctx.fillStyle = point.count ? "#ffe2bd" : "#9fb4cf";
+    ctx.save();
+    ctx.translate(point.x, point.y);
+    if (angle === undefined) {
+      ctx.textAlign = "center";
+      ctx.strokeText(name, 0, point.radius + 16);
+      ctx.fillText(name, 0, point.radius + 16);
+    } else {
+      const left = Math.cos(angle) < 0;
+      ctx.rotate(left ? angle + Math.PI : angle);
+      ctx.textAlign = left ? "right" : "left";
+      const x = (point.radius + 6) * (left ? -1 : 1);
+      ctx.strokeText(name, x, 4);
+      ctx.fillText(name, x, 4);
+    }
+    ctx.restore();
+  }
 }
 function drawChangedFiles(project: Project, scope: ReturnType<typeof currentChangeScope>) {
+  if (scope.summary) {
+    drawChangeSummary(scope);
+    return;
+  }
   const { changeMarks: marks, changed, affected, changeConnections } = scope;
   const positions = new Map([...affected].map((id) => [id, project(...marks[id].position)]));
   // A large change draws thousands of edges. Fade the unchanged ones and drop
@@ -897,14 +1001,20 @@ function showTooltip(event: PointerEvent) {
   const node = [...visiblePoints]
     .reverse()
     .find((point) => Math.hypot(point.x - x, point.y - y) <= Math.max(8, point.radius + 3));
-  const filePoint = !codeGraph && !node ? filePointAt(x, y) : null;
+  const changeHit = codeGraph
+    ? undefined
+    : visibleChangeCrates.find((point) => Math.hypot(point.x - x, point.y - y) <= point.radius + 3);
+  const filePoint = !codeGraph && !node && !changeHit ? filePointAt(x, y) : null;
   const file = filePoint?.file;
   const directory =
     !codeGraph &&
     !node &&
     !file &&
     visibleDirectories.find((point) => Math.hypot(point.x - x, point.y - y) <= point.radius + 3)?.entry;
-  if (directory) {
+  if (changeHit) {
+    tooltip.textContent =
+      nodes[changeHit.index].name + "\n変更 " + changeHit.count + " ファイル\n押すとこのクレートの変更ファイルを表示";
+  } else if (directory) {
     const refs = directory.internal + directory.external;
     tooltip.textContent =
       directory.path +
@@ -1734,6 +1844,7 @@ function draw() {
   hideTooltip();
   visiblePoints = [];
   visibleFilePoints = [];
+  visibleChangeCrates = [];
   visibleDirectories = [];
   visibleReviewEdges = [];
   visibleEdges = [];
@@ -1775,6 +1886,7 @@ function draw() {
   const changeView = elements["structure-view"].value === "changes";
   const changeScope = changeView ? currentChangeScope() : null;
   changeFileLabel.hidden = !changeView || !workspaceFileGraph.changed.size;
+  changeCrateLabel.hidden = changeFileLabel.hidden || changeCrate.options.length < 3;
   changeEdgeLabel.hidden = !changeView || !dependency_changes;
   mapHelp.hidden = changeView;
   changeSummary.hidden = !changeView;
@@ -1791,9 +1903,12 @@ function draw() {
       ? " ｜ 緑は追加 " + added + " 本、赤の破線は削除 " + removed + " 本、青は現在の周辺依存"
       : " ｜ 青は依存元、緑は依存先。増減の比較には --base-scip が必要です";
     if (missing) changeSummary.textContent += " ｜ スナップショットにない変更 " + missing + " 件";
-    if (changeConnections.length > DENSE_EDGES)
+    if (changeScope.summary)
       changeSummary.textContent +=
-        " ｜ 線が多いので薄く描き、名前は依存の多い " + DENSE_LABELS + " ファイルだけ出しています。上の「変更ファイル」で 1 つ選ぶと、その線だけになります";
+        " ｜ 変更が大きいのでクレート単位にまとめています。数字と丸の大きさは変更ファイル数、線の太さはクレートをまたぐ依存の数です。丸を押すと、そのクレートの変更ファイルを表示します";
+    else if (changeConnections.length > DENSE_EDGES)
+      changeSummary.textContent +=
+        " ｜ 線が多いので薄く描き、名前は依存の多い " + DENSE_LABELS + " ファイルだけ出しています。「変更ファイル」で 1 つ選ぶと、その線だけになります";
   }
   points = cratePositions.map((position, index) => ({ ...project(...position), index }));
   function line(a: Point, b: Point, color: string, opacity: number, dashed = false) {
@@ -1849,7 +1964,11 @@ function draw() {
   }
   for (const point of [...points].sort((a, b) => a.distance - b.distance)) {
     const { index } = point;
-    if (changeScope ? !changeScope.affectedCrates.has(index) : !matches.has(index) && !neighborhood.has(index))
+    if (
+      changeScope
+        ? changeScope.summary || !changeScope.affectedCrates.has(index)
+        : !matches.has(index) && !neighborhood.has(index)
+    )
       continue;
     const highlighted = index === selected;
     const opacity = changeView
@@ -2025,7 +2144,16 @@ function finishPointer(event: PointerEvent, selectPoint: boolean) {
         (codeGraph || matches.has(point.index)) &&
         Math.hypot(point.x - x, point.y - y) < (codeGraph ? Math.max(12, point.radius + 3) : point.radius + 3)
     );
-    const file = !codeGraph && !nearby.length ? filePointAt(x, y)?.file : null;
+    const crate = codeGraph
+      ? undefined
+      : visibleChangeCrates.find((point) => Math.hypot(point.x - x, point.y - y) <= point.radius + 3);
+    const file = !codeGraph && !nearby.length && !crate ? filePointAt(x, y)?.file : null;
+    if (crate) {
+      changeCrate.value = String(crate.index);
+      gesture = null;
+      changeCrate.onchange!(new Event("change"));
+      return;
+    }
     nearby.sort((a, b) => b.distance - a.distance);
     if (nearby.length && codeGraph) {
       activateCodeNode(nearby[0].index);
