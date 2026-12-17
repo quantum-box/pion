@@ -580,20 +580,29 @@ function drawChangedFiles(project: Project, scope: ReturnType<typeof currentChan
     const color = marks[id].removed ? "#ff8194" : isChanged ? "#ffca82" : "#9dbbdf";
     drawMarker(point, radius, color, isChanged ? 1 : depthLight(point.distance), isChanged);
   }
-  // Name every changed file. Neighbours get names only while they stay few.
-  const named = ordered.filter(([id]) => changed.has(id) || affected.size <= 12).reverse();
+  // Name changed files before neighbours, nearest first, and skip any name
+  // that would overlap one already drawn. Hovering still names every file.
+  const named = ordered.filter(([id]) => changed.has(id) || affected.size <= 12);
+  named.sort(([a], [b]) => Number(changed.has(b)) - Number(changed.has(a)));
   ctx.lineWidth = 3;
   ctx.lineJoin = "round";
   ctx.strokeStyle = "#07111f";
+  const placed: DOMRect[] = [];
   for (const [id, point] of named) {
     const isChanged = changed.has(id);
-    ctx.globalAlpha = isChanged ? 1 : 0.75;
     ctx.font = (isChanged ? "600 " : "") + "12px system-ui";
-    ctx.fillStyle = marks[id].removed ? "#ff8194" : isChanged ? "#ffe2bd" : "#b9cde6";
     const x = point.x + markerRadius(point, isChanged ? 5 : 3) + 5;
+    const box = new DOMRect(x - 2, point.y - 10, ctx.measureText(marks[id].path).width + 4, 18);
+    if (placed.some((other) => overlaps(box, other))) continue;
+    placed.push(box);
+    ctx.globalAlpha = isChanged ? 1 : 0.75;
+    ctx.fillStyle = marks[id].removed ? "#ff8194" : isChanged ? "#ffe2bd" : "#b9cde6";
     ctx.strokeText(marks[id].path, x, point.y + 4);
     ctx.fillText(marks[id].path, x, point.y + 4);
   }
+}
+function overlaps(a: DOMRect, b: DOMRect) {
+  return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
 }
 // Frame the changed files. Their neighbours may fall outside the canvas.
 function fitChangeView() {
