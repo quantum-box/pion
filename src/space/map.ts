@@ -44,6 +44,11 @@ const colors = Object.fromEntries(
 const canvas = required(document.querySelector("canvas"), "map canvas");
 const ctx = required(canvas.getContext("2d"), "2D drawing context");
 
+interface Point3 {
+  x: number;
+  y: number;
+  z: number;
+}
 interface Point {
   x: number;
   y: number;
@@ -640,7 +645,7 @@ function seeded(seed: number) {
 }
 // Deep space behind the galaxy and constellation views: nebula clouds and
 // distant stars, the same on every frame.
-function drawSky(width: number, height: number) {
+function drawSky(width: number, height: number, project?: Project) {
   ctx.globalAlpha = 1;
   ctx.fillStyle = "#03060f";
   ctx.fillRect(0, 0, width, height);
@@ -660,6 +665,17 @@ function drawSky(width: number, height: number) {
     ctx.globalAlpha = 0.15 + random() * 0.45;
     const size = random() < 0.92 ? 1 : 1.8;
     ctx.fillRect(random() * width, random() * height, size, size);
+  }
+  // Dust spread through the scene, so turning the view shows its depth.
+  if (!project) return;
+  const dust = seeded(11);
+  ctx.fillStyle = "#a9c4ff";
+  for (let i = 0; i < 500; i++) {
+    const point = project((dust() - 0.5) * 9, (dust() - 0.5) * 5, (dust() - 0.5) * 9);
+    if (point.perspective <= 0 || point.perspective > 4) continue;
+    ctx.globalAlpha = (0.12 + dust() * 0.3) * depthLight(point.distance);
+    const size = 0.8 * point.perspective;
+    ctx.fillRect(point.x, point.y, size, size);
   }
 }
 // Push apart circles that overlap, keeping `margin` between them.
@@ -683,13 +699,14 @@ function separate(points: Point[], radii: number[], margin: number) {
     if (!moved) break;
   }
 }
-// Inside one crate: each directory is a constellation of its files, changed
-// files shine brighter the more they are depended on, and files of other
-// crates that the change touches sit on an outer ring, grouped by crate.
-// Lines are real dependencies: cyan inside the crate, green to what a changed
-// file depends on, blue from what depends on it.
+// Inside one crate: each directory is a constellation of its files, deeper
+// directories lower down, changed files shining brighter the more they are
+// depended on, and files of other crates that the change touches on an outer
+// ring, grouped by crate. Lines are real dependencies: cyan inside the crate,
+// green to what a changed file depends on, blue from what depends on it.
 let hoveredStar: number | null = null;
-let constellationLayout: { key: string; stars: Map<number, Point>; groups: { name: string; at: Point; outer: boolean }[] } | null = null;
+let constellationLayout: { key: string; stars: Map<number, Point3>; groups: { name: string; at: Point3; outer: boolean }[] } | null =
+  null;
 function layOutConstellation(scope: ReturnType<typeof currentChangeScope>, home: number | null, degree: Map<number, number>) {
   const { changeMarks: marks, changed, affected } = scope;
   const key = home + "|" + [...changed].join(",") + "|" + affected.size;
@@ -705,12 +722,18 @@ function layOutConstellation(scope: ReturnType<typeof currentChangeScope>, home:
     const name = crate === home ? directory(id) : crate === null ? "削除されたファイル" : nodes[crate].name;
     groups.set(name, [...(groups.get(name) ?? []), id]);
   }
-  const stars = new Map<number, Point>();
-  const groups: { name: string; at: Point; outer: boolean }[] = [];
-  const place = (ids: number[], centre: Point, size: number) =>
+  const stars = new Map<number, Point3>();
+  const groups: { name: string; at: Point3; outer: boolean }[] = [];
+  // Files of a group fill a small sphere, most connected first.
+  const place = (ids: number[], centre: Point3, size: number) =>
     ids.sort(byDegree).forEach((id, i) => {
-      const reach = size * Math.sqrt((i + 0.5) / ids.length);
-      stars.set(id, { x: centre.x + Math.cos(i * 2.39996) * reach, y: centre.y + Math.sin(i * 2.39996) * reach * 0.8 });
+      const y = 1 - (2 * (i + 0.5)) / ids.length;
+      const ring = Math.sqrt(1 - y * y);
+      stars.set(id, {
+        x: centre.x + Math.cos(i * 2.39996) * ring * size,
+        y: centre.y + y * size * 0.7,
+        z: centre.z + Math.sin(i * 2.39996) * ring * size,
+      });
     });
   // Constellations on a golden spiral, largest in the middle, then pushed apart.
   const clusters = [...inner].sort(([, a], [, b]) => b.length - a.length);
@@ -723,8 +746,10 @@ function layOutConstellation(scope: ReturnType<typeof currentChangeScope>, home:
   });
   separate(centres, sizes, 30);
   clusters.forEach(([name, ids], i) => {
-    place(ids, centres[i], sizes[i]);
-    groups.push({ name, at: { x: centres[i].x, y: centres[i].y - sizes[i] - 10 }, outer: false });
+    const depth = name === "." ? 0 : name.split("/").length - 1;
+    const centre = { x: centres[i].x, y: 90 - depth * 90, z: centres[i].y };
+    place(ids, centre, sizes[i]);
+    groups.push({ name, at: { ...centre, y: centre.y + sizes[i] * 0.7 + 12 }, outer: false });
   });
   // Other crates on a ring around them, each given an arc for its files.
   const reach = Math.max(80, ...centres.map((centre, i) => Math.hypot(centre.x, centre.y) + sizes[i])) + 110;
@@ -735,14 +760,38 @@ function layOutConstellation(scope: ReturnType<typeof currentChangeScope>, home:
     const span = ((Math.sqrt(ids.length) + 1) / total) * Math.PI * 2;
     const angle = turn + span / 2;
     turn += span;
-    const centre = { x: Math.cos(angle) * reach, y: Math.sin(angle) * reach };
-    place(ids, centre, Math.min(8 + 4 * Math.sqrt(ids.length), (reach * span) / 2.4));
-    groups.push({ name, at: { x: Math.cos(angle) * (reach + 46), y: Math.sin(angle) * (reach + 46) }, outer: true });
+    const size = Math.min(8 + 4 * Math.sqrt(ids.length), (reach * span) / 2.4);
+    // A gentle wave keeps the ring from reading as a flat plate.
+    const lift = Math.sin(angle * 3) * reach * 0.25;
+    place(ids, { x: Math.cos(angle) * reach, y: lift, z: Math.sin(angle) * reach }, size);
+    groups.push({
+      name,
+      at: { x: Math.cos(angle) * (reach + 40), y: lift + size + 10, z: Math.sin(angle) * (reach + 40) },
+      outer: true,
+    });
   }
   constellationLayout = { key, stars, groups };
   return constellationLayout;
 }
-function drawConstellation(scope: ReturnType<typeof currentChangeScope>) {
+// Fits layout coordinates into the 3D scene, about ±1.6 across.
+function sceneFit(points: Point3[]) {
+  const xs = points.map((point) => point.x);
+  const zs = points.map((point) => point.z);
+  const ys = points.map((point) => point.y);
+  const middle = {
+    x: (Math.max(...xs) + Math.min(...xs)) / 2,
+    y: (Math.max(...ys) + Math.min(...ys)) / 2,
+    z: (Math.max(...zs) + Math.min(...zs)) / 2,
+  };
+  const span = Math.max(1, Math.max(...xs) - Math.min(...xs), Math.max(...zs) - Math.min(...zs));
+  const scale = 3.2 / span;
+  return (point: Point3): Position3D => [
+    (point.x - middle.x) * scale,
+    (point.y - middle.y) * scale,
+    (point.z - middle.z) * scale,
+  ];
+}
+function drawConstellation(scope: ReturnType<typeof currentChangeScope>, project: Project) {
   const { changeMarks: marks, changed, changeConnections } = scope;
   const home = scope.crate ?? marks[[...changed][0]]?.crate ?? null;
   const degree = new Map<number, number>();
@@ -750,54 +799,34 @@ function drawConstellation(scope: ReturnType<typeof currentChangeScope>) {
   const { stars, groups } = layOutConstellation(scope, home, degree);
   const width = canvas.clientWidth;
   const height = canvas.clientHeight;
-  const xs = [...stars.values(), ...groups.map((group) => group.at)].map((point) => point.x);
-  const ys = [...stars.values(), ...groups.map((group) => group.at)].map((point) => point.y);
-  const fit = Math.min(
-    (width * 0.78) / Math.max(1, Math.max(...xs) - Math.min(...xs) + 120),
-    (height * 0.66) / Math.max(1, Math.max(...ys) - Math.min(...ys) + 40)
-  );
-  const unit = (Math.min(fit, 2.2) * camera.zoom) / DEFAULT_ZOOM;
-  const middle = { x: (Math.max(...xs) + Math.min(...xs)) / 2, y: (Math.max(...ys) + Math.min(...ys)) / 2 };
-  const at = (point: Point): Point => ({
-    x: width * 0.45 + camera.panX + (point.x - middle.x) * unit,
-    y: height * 0.56 + camera.panY + (point.y - middle.y) * unit,
-  });
-  drawSky(width, height);
+  const toScene = sceneFit([...stars.values()]);
+  const at = (point: Point3) => project(...toScene(point));
+  const projected = new Map([...stars].map(([id, point]) => [id, at(point)]));
+  drawSky(width, height, project);
   ctx.globalCompositeOperation = "lighter";
-  // A faint nebula behind each constellation of the crate.
-  for (const group of groups) {
-    if (group.outer) continue;
-    const centre = at({ x: group.at.x, y: group.at.y + 40 });
-    const glow = ctx.createRadialGradient(centre.x, centre.y, 0, centre.x, centre.y, 60 * unit);
-    glow.addColorStop(0, "#28307a");
-    glow.addColorStop(1, "transparent");
-    ctx.globalAlpha = 0.35;
-    ctx.fillStyle = glow;
-    ctx.fillRect(centre.x - 60 * unit, centre.y - 60 * unit, 120 * unit, 120 * unit);
-  }
   const faint = Math.min(0.5, 60 / Math.max(1, changeConnections.length));
   ctx.lineWidth = 0.8;
   for (const [from, to, kind] of changeConnections) {
-    const [a, b] = [at(stars.get(from)!), at(stars.get(to)!)];
+    const [a, b] = [projected.get(from)!, projected.get(to)!];
     const touching = hoveredStar === from || hoveredStar === to;
     const local = marks[from].crate === home && marks[to].crate === home;
     let color = local ? "#7fd4ff" : changed.has(from) ? "#74dfbc" : "#87bdff";
     if (kind === "added") color = "#65f2a8";
     else if (kind === "removed") color = "#ff8194";
     ctx.strokeStyle = color;
-    ctx.globalAlpha = hoveredStar === null ? faint : touching ? 0.9 : faint * 0.25;
+    ctx.globalAlpha = (hoveredStar === null ? faint : touching ? 0.9 : faint * 0.25) * depthLight(a.distance);
     ctx.beginPath();
     ctx.moveTo(a.x, a.y);
     ctx.lineTo(b.x, b.y);
     ctx.stroke();
   }
   const most = Math.max(1, ...degree.values());
-  for (const [id, point] of stars) {
-    const star = at(point);
+  for (const [id, star] of projected) {
     const lit = hoveredStar === null || hoveredStar === id;
     const inside = marks[id].crate === home;
+    const near = Math.pow(star.perspective, 1.4);
     if (changed.has(id)) {
-      const size = 3 + 9 * Math.sqrt((degree.get(id) ?? 0) / most);
+      const size = (3 + 9 * Math.sqrt((degree.get(id) ?? 0) / most)) * near;
       const halo = ctx.createRadialGradient(star.x, star.y, 0, star.x, star.y, size * 2);
       halo.addColorStop(0, marks[id].removed ? "#ff8194" : "#ffb866");
       halo.addColorStop(1, "transparent");
@@ -810,20 +839,17 @@ function drawConstellation(scope: ReturnType<typeof currentChangeScope>) {
       ctx.arc(star.x, star.y, 1.2 + size * 0.18, 0, Math.PI * 2);
       ctx.fill();
     } else {
-      ctx.globalAlpha = inside ? 0.8 : 0.55;
+      ctx.globalAlpha = (inside ? 0.8 : 0.55) * depthLight(star.distance);
       ctx.fillStyle = inside ? "#8fc4ff" : "#9d8cff";
       ctx.beginPath();
-      ctx.arc(star.x, star.y, inside ? 1.6 : 1.3, 0, Math.PI * 2);
+      ctx.arc(star.x, star.y, (inside ? 1.6 : 1.3) * near, 0, Math.PI * 2);
       ctx.fill();
     }
-    visibleFilePoints.push({ ...star, distance: 0, perspective: 1, radius: 4, file: marks[id], isChanged: changed.has(id) });
+    visibleFilePoints.push({ ...star, radius: 4, file: marks[id], isChanged: changed.has(id) });
   }
   ctx.globalCompositeOperation = "source-over";
-  // Names: constellations and crates first, then the most depended-on changed files.
-  ctx.lineWidth = 3;
-  ctx.lineJoin = "round";
-  ctx.strokeStyle = "#050a14";
-  ctx.textAlign = "center";
+  // Names: the hovered file, constellations and crates, then the most
+  // depended-on changed files.
   const placed: DOMRect[] = [];
   const label = (text: string, point: Point, font: string, color: string) => {
     ctx.font = font;
@@ -836,15 +862,19 @@ function drawConstellation(scope: ReturnType<typeof currentChangeScope>) {
     ctx.strokeText(text, point.x, point.y);
     ctx.fillText(text, point.x, point.y);
   };
-  if (hoveredStar !== null && stars.has(hoveredStar)) {
-    const point = at(stars.get(hoveredStar)!);
+  ctx.lineWidth = 3;
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = "#050a14";
+  ctx.textAlign = "center";
+  if (hoveredStar !== null && projected.has(hoveredStar)) {
+    const point = projected.get(hoveredStar)!;
     label(marks[hoveredStar].label, { x: point.x, y: point.y - 12 }, "600 12px system-ui", "#ffffff");
   }
   for (const group of groups)
     label(group.name, at(group.at), group.outer ? "11px system-ui" : "600 11px system-ui", group.outer ? "#b4a8ff" : "#9fd0ff");
   const named = [...changed].sort((a, b) => (degree.get(b) ?? 0) - (degree.get(a) ?? 0)).slice(0, 18);
   for (const id of named) {
-    const point = at(stars.get(id)!);
+    const point = projected.get(id)!;
     label(marks[id].path.split("/").pop()!, { x: point.x, y: point.y + 16 }, "11px system-ui", "#ffe2bd");
   }
   ctx.textAlign = "start";
@@ -869,7 +899,7 @@ function flyInto(crate: number, centre: Point) {
   };
   requestAnimationFrame(step);
 }
-function drawChangeSummary(scope: ReturnType<typeof currentChangeScope>) {
+function drawChangeSummary(scope: ReturnType<typeof currentChangeScope>, project: Project) {
   const { changeMarks: marks, changed, affectedCrates } = scope;
   const counts = new Map<number, number>();
   for (const id of changed) {
@@ -885,34 +915,38 @@ function drawChangeSummary(scope: ReturnType<typeof currentChangeScope>) {
   const layout = layOutGalaxies(crates, sizes, links);
   const width = canvas.clientWidth;
   const height = canvas.clientHeight;
-  const extent = (pick: (point: Point) => number, sign: number) =>
-    Math.max(...crates.map((crate) => sign * pick(layout.get(crate)!) + sizes.get(crate)!));
-  const [right, left] = [extent((point) => point.x, 1), -extent((point) => point.x, -1)];
-  const [bottom, top] = [extent((point) => point.y, 1), -extent((point) => point.y, -1)];
-  const fit = Math.min((width * 0.7) / Math.max(1, right - left), (height * 0.62) / Math.max(1, bottom - top));
-  const unit = (fit * camera.zoom) / DEFAULT_ZOOM;
-  const middle = { x: (left + right) / 2, y: (top + bottom) / 2 };
-  const at = (crate: number): Point => {
-    const point = layout.get(crate)!;
-    return {
-      x: width * 0.45 + camera.panX + (point.x - middle.x) * unit,
-      y: height * 0.56 + camera.panY + (point.y - middle.y) * unit,
-    };
+  // Height means layer: crates that depend on others sit above, crates that
+  // others depend on sit below.
+  const outgoing = new Map<number, number>();
+  const incoming = new Map<number, number>();
+  for (const [from, to, count] of links) {
+    outgoing.set(from, (outgoing.get(from) ?? 0) + count);
+    incoming.set(to, (incoming.get(to) ?? 0) + count);
+  }
+  const spread = Math.max(...crates.map((crate) => Math.hypot(layout.get(crate)!.x, layout.get(crate)!.y) + sizes.get(crate)!));
+  const lift = (crate: number) => {
+    const [up, down] = [outgoing.get(crate) ?? 0, incoming.get(crate) ?? 0];
+    return ((up - down) / (up + down + 1)) * spread * 0.45;
   };
+  const toScene = sceneFit(crates.map((crate) => ({ x: layout.get(crate)!.x, y: lift(crate), z: layout.get(crate)!.y })));
+  const scale = toScene({ x: 1, y: 0, z: 0 })[0] - toScene({ x: 0, y: 0, z: 0 })[0];
+  const pixels = (Math.min(width, height) * 0.22 * camera.zoom) / 100;
+  const worlds = new Map(crates.map((crate) => [crate, toScene({ x: layout.get(crate)!.x, y: lift(crate), z: layout.get(crate)!.y })]));
+  const centres = new Map(crates.map((crate) => [crate, project(...worlds.get(crate)!)]));
 
-  drawSky(width, height);
+  drawSky(width, height, project);
 
-  // Galaxies: a nebula, a spiral disc of faint blue stars for the crate's
-  // files, warm bright stars for the changed ones, and faint lines between
-  // stars where one file depends on another inside the crate.
-  const stars = new Map<number, Point>();
-  const centres = new Map(crates.map((crate) => [crate, at(crate)]));
+  // Galaxies: a nebula, a tilted spiral disc of faint blue stars for the
+  // crate's files, warm bright stars for the changed ones, and faint lines
+  // between stars where one file depends on another inside the crate.
+  const stars = new Map<number, Projection>();
   for (const crate of crates) {
-    const centre = centres.get(crate)!;
-    const size = sizes.get(crate)! * unit;
+    const [cx, cy, cz] = worlds.get(crate)!;
+    const size = sizes.get(crate)! * scale;
     const members = files(crate);
     const jitter = seeded(crate + 1);
-    const tilt = jitter() * Math.PI;
+    const tilt = jitter() * Math.PI * 2;
+    const incline = 0.35 + jitter() * 0.9;
     const arms = members.length > 12 ? 2 : 0;
     members.forEach((id, i) => {
       const reach = Math.sqrt((i + 0.5) / members.length);
@@ -920,12 +954,13 @@ function drawChangeSummary(scope: ReturnType<typeof currentChangeScope>) {
         ? (i % arms) * Math.PI + reach * 4.4 + (jitter() - 0.5) * 1.1 * (1 - reach * 0.4)
         : i * 2.39996;
       const r = reach * size * (0.85 + jitter() * 0.3);
-      const x = Math.cos(angle) * r;
-      const y = Math.sin(angle) * r * 0.6;
-      stars.set(id, {
-        x: centre.x + x * Math.cos(tilt) - y * Math.sin(tilt),
-        y: centre.y + x * Math.sin(tilt) + y * Math.cos(tilt),
-      });
+      const [u, v] = [Math.cos(angle) * r, Math.sin(angle) * r];
+      const [y, z] = [-v * Math.sin(incline), v * Math.cos(incline)];
+      const thickness = (jitter() - 0.5) * size * 0.08;
+      stars.set(
+        id,
+        project(cx + u * Math.cos(tilt) + z * Math.sin(tilt), cy + y + thickness, cz - u * Math.sin(tilt) + z * Math.cos(tilt))
+      );
     });
   }
   const shown = (crate: number) =>
@@ -935,7 +970,7 @@ function drawChangeSummary(scope: ReturnType<typeof currentChangeScope>) {
   ctx.globalCompositeOperation = "lighter";
   for (const crate of crates) {
     const centre = centres.get(crate)!;
-    const size = sizes.get(crate)! * unit;
+    const size = sizes.get(crate)! * scale * pixels * centre.perspective;
     const dim = shown(crate) ? 1 : 0.25;
     const glow = ctx.createRadialGradient(centre.x, centre.y, 0, centre.x, centre.y, size * 1.4);
     glow.addColorStop(0, counts.has(crate) ? "#6d5cff" : "#2f4aa8");
@@ -969,38 +1004,39 @@ function drawChangeSummary(scope: ReturnType<typeof currentChangeScope>) {
     const dim = shown(crate) ? 1 : 0.25;
     for (const id of files(crate)) {
       const star = stars.get(id)!;
+      const near = Math.pow(star.perspective, 1.4);
       if (changed.has(id)) {
-        const halo = ctx.createRadialGradient(star.x, star.y, 0, star.x, star.y, 7);
+        const glow = 7 * near;
+        const halo = ctx.createRadialGradient(star.x, star.y, 0, star.x, star.y, glow);
         halo.addColorStop(0, "#ffb866");
         halo.addColorStop(1, "transparent");
         ctx.globalAlpha = 0.55 * dim;
         ctx.fillStyle = halo;
-        ctx.fillRect(star.x - 7, star.y - 7, 14, 14);
+        ctx.fillRect(star.x - glow, star.y - glow, glow * 2, glow * 2);
         ctx.globalAlpha = dim;
         ctx.fillStyle = "#fff4e0";
         ctx.beginPath();
-        ctx.arc(star.x, star.y, 1.5, 0, Math.PI * 2);
+        ctx.arc(star.x, star.y, 1.5 * near, 0, Math.PI * 2);
         ctx.fill();
-        visibleFilePoints.push({ ...star, distance: 0, perspective: 1, radius: 3, file: marks[id], isChanged: true });
+        visibleFilePoints.push({ ...star, radius: 3, file: marks[id], isChanged: true });
       } else {
-        ctx.globalAlpha = 0.55 * dim;
+        ctx.globalAlpha = 0.55 * dim * depthLight(star.distance);
         ctx.fillStyle = "#6fa8ff";
-        ctx.fillRect(star.x - 0.6, star.y - 0.6, 1.3, 1.3);
+        ctx.fillRect(star.x - 0.6 * near, star.y - 0.6 * near, 1.3 * near, 1.3 * near);
       }
     }
     const centre = centres.get(crate)!;
-    const core = ctx.createRadialGradient(centre.x, centre.y, 0, centre.x, centre.y, 12);
+    const coreSize = 12 * centre.perspective;
+    const core = ctx.createRadialGradient(centre.x, centre.y, 0, centre.x, centre.y, coreSize);
     core.addColorStop(0, "#ffffff");
     core.addColorStop(0.3, counts.has(crate) ? "#ffd59a" : "#9cc4ff");
     core.addColorStop(1, "transparent");
     ctx.globalAlpha = dim;
     ctx.fillStyle = core;
-    ctx.fillRect(centre.x - 12, centre.y - 12, 24, 24);
+    ctx.fillRect(centre.x - coreSize, centre.y - coreSize, coreSize * 2, coreSize * 2);
     visibleChangeCrates.push({
       ...centre,
-      distance: 0,
-      perspective: 1,
-      radius: Math.max(12, sizes.get(crate)! * unit * 0.5),
+      radius: Math.max(12, sizes.get(crate)! * scale * pixels * centre.perspective * 0.5),
       index: crate,
       count: counts.get(crate) ?? 0,
     });
@@ -1014,10 +1050,10 @@ function drawChangeSummary(scope: ReturnType<typeof currentChangeScope>) {
     ctx.font = "600 11px system-ui";
     ctx.textAlign = "center";
     for (const [from, to, count] of flows) {
-      const outgoing = from === hoveredGalaxy;
-      const [a, b] = [at(from), at(to)];
+      const out = from === hoveredGalaxy;
+      const [a, b] = [centres.get(from)!, centres.get(to)!];
       const bend = { x: (a.x + b.x) / 2 - (b.y - a.y) * 0.18, y: (a.y + b.y) / 2 + (b.x - a.x) * 0.18 };
-      const color = outgoing ? "#74dfbc" : "#87bdff";
+      const color = out ? "#74dfbc" : "#87bdff";
       ctx.globalAlpha = 0.35 + 0.55 * (count / most);
       ctx.strokeStyle = color;
       ctx.lineWidth = 1 + 5 * Math.sqrt(count / most);
@@ -1044,7 +1080,7 @@ function drawChangeSummary(scope: ReturnType<typeof currentChangeScope>) {
     const name = nodes[point.index].name + (point.count ? " · 変更 " + point.count : "");
     ctx.font = "600 12px system-ui";
     const textWidth = ctx.measureText(name).width;
-    const y = point.y + sizes.get(point.index)! * unit * 0.6 + 16;
+    const y = point.y + point.radius * 1.1 + 14;
     const box = new DOMRect(point.x - textWidth / 2 - 2, y - 12, textWidth + 4, 16);
     if (placed.some((other) => overlaps(box, other))) continue;
     placed.push(box);
@@ -1057,11 +1093,11 @@ function drawChangeSummary(scope: ReturnType<typeof currentChangeScope>) {
 }
 function drawChangedFiles(project: Project, scope: ReturnType<typeof currentChangeScope>) {
   if (scope.summary) {
-    drawChangeSummary(scope);
+    drawChangeSummary(scope, project);
     return;
   }
   if (scope.space) {
-    drawConstellation(scope);
+    drawConstellation(scope, project);
     return;
   }
   const { changeMarks: marks, changed, affected, changeConnections } = scope;
@@ -1150,7 +1186,9 @@ function fitChangeView() {
   if (elements["structure-view"].value !== "changes" || !workspaceFileGraph.changed.size) return;
   camera.panX = camera.panY = 0;
   if (currentChangeScope().space) {
+    // The controls cover the top right, so start a little lower.
     camera.zoom = DEFAULT_ZOOM;
+    camera.panY = canvas.clientHeight * 0.08;
     draw();
     return;
   }
@@ -2358,10 +2396,10 @@ function draw() {
     if (missing) changeSummary.textContent += " ｜ スナップショットにない変更 " + missing + " 件";
     if (changeScope.summary)
       changeSummary.textContent +=
-        " ｜ 変更が大きいのでクレートを銀河で表示しています。暗い星はファイル、明るい星は変更ファイル、依存の多いクレートほど近くにあります。銀河にカーソルを乗せると依存の流れ、押すと中の変更ファイルを表示します";
+        " ｜ 変更が大きいのでクレートを銀河で表示しています。暗い星はファイル、明るい星は変更ファイル、依存の多いクレートほど近く、他に依存する側ほど上、依存される側ほど下にあります。銀河にカーソルを乗せると依存の流れ、押すと中の変更ファイルを表示します";
     else if (changeScope.space)
       changeSummary.textContent +=
-        " ｜ 星座はディレクトリ、明るい星は変更ファイル（大きいほど依存が多い）、外側の紫の星は他のクレート。水色の線はクレート内、緑は依存先、青は依存元。星にカーソルを乗せるとその線だけ、Esc で全体に戻る";
+        " ｜ 星座はディレクトリ（深いほど下）、明るい星は変更ファイル（大きいほど依存が多い）、外側の紫の星は他のクレート。水色の線はクレート内、緑は依存先、青は依存元。星にカーソルを乗せるとその線だけ、Esc で全体に戻る";
     else if (changeConnections.length > DENSE_EDGES)
       changeSummary.textContent +=
         " ｜ 線が多いので薄く描き、名前は依存の多い " + DENSE_LABELS + " ファイルだけ出しています。「変更ファイル」で 1 つ選ぶと、その線だけになります";
