@@ -17,6 +17,15 @@
     return el;
   }
   try {
+    // The quality view opens first; the map is one click away.
+    const file = visible("#wb-tree .wb-file");
+    file.click();
+    require(visible("#wb-tab").textContent === file.dataset.path, "Wrong file in the editor");
+    require(visible("#wb-summary").innerText.includes("分岐の合計"), "Missing file figures");
+    require(visible("#wb-code").innerText.includes("分岐 "), "Missing function figures");
+    require(visible("#wb-status").innerText.includes("ファイルを判定"), "Missing thresholds");
+    visible("#activity [data-mode=structure]").click();
+    require(document.querySelector("#workbench[hidden]"), "Quality view still covers the map");
     visible("#browse-insights").click();
     const modal = visible("#insights[open]").getBoundingClientRect();
     require(modal.width > 0 &&

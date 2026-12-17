@@ -20,6 +20,7 @@ mod cli;
 mod comparison;
 mod design;
 mod experiment;
+mod findings;
 mod improve;
 mod indexing;
 mod insights;

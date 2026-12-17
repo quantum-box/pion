@@ -175,6 +175,7 @@ fn write_review(output: &mut impl Write) -> std::io::Result<()> {
     output.write_all(include_bytes!(concat!(env!("OUT_DIR"), "/design.js")))?;
     output.write_all(include_bytes!(concat!(env!("OUT_DIR"), "/quality.js")))?;
     output.write_all(include_bytes!(concat!(env!("OUT_DIR"), "/insights.js")))?;
+    output.write_all(include_bytes!(concat!(env!("OUT_DIR"), "/workbench.js")))?;
     output.write_all(b"\n</script>\n")?;
     Ok(())
 }
