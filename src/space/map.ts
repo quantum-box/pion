@@ -1196,6 +1196,7 @@ for (const id of insights?.functions ?? []) {
   atLine.set(line, atLine.has(line) ? null : id);
 }
 const sourcePayload = payload("source-snapshot");
+const sourceHighlights = payload("source-highlights");
 browseDetails.onclick = () => setPanel(openPanel === "details" ? null : "details");
 browseSource.onclick = () => {
   if (openPanel === "source") {

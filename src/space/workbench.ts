@@ -157,10 +157,55 @@ function pionWorkbench() {
     for (const [index, node] of nodes.entries()) {
       const directory = node.path.replace(/Cargo[.]toml$/, "");
       if (!path.startsWith(directory)) continue;
-      const text = sourcePayload[index]?.[path.slice(directory.length)];
-      if (text !== undefined) return text;
+      const file = path.slice(directory.length);
+      const text = sourcePayload[index]?.[file];
+      if (text !== undefined) return { text, runs: highlightRuns(sourceHighlights[index]?.[file] ?? "") };
     }
     return undefined;
+  }
+  // The generator encodes tree-sitter highlights as `<letter><gap>,<length>`
+  // runs in base 36, counted in UTF-16 units from the end of the previous run.
+  const highlightClasses: Record<string, string> = {
+    A: "attr",
+    C: "comment",
+    F: "fn",
+    K: "kw",
+    L: "label",
+    M: "macro",
+    N: "const",
+    S: "str",
+    T: "type",
+  };
+  function highlightRuns(encoded: string) {
+    const runs: [start: number, end: number, className: string][] = [];
+    let at = 0;
+    for (const [, letter, gap, length] of encoded.matchAll(/([A-Z])([0-9a-z]+),([0-9a-z]+)/g)) {
+      at += parseInt(gap, 36);
+      const end = at + parseInt(length, 36);
+      runs.push([at, end, "wb-" + highlightClasses[letter]]);
+      at = end;
+    }
+    return runs;
+  }
+  // One line of code, split into highlighted spans. A run may cross lines, so
+  // `cursor` carries the run in progress from one line to the next.
+  function codeLine(text: string, start: number, end: number, runs: ReturnType<typeof highlightRuns>, cursor: { run: number }) {
+    const line = document.createElement("code");
+    let at = start;
+    while (cursor.run < runs.length && runs[cursor.run][1] <= at) cursor.run++;
+    while (at < end) {
+      const run = runs[cursor.run];
+      if (!run || run[0] >= end) {
+        line.append(text.slice(at, end));
+        break;
+      }
+      if (run[0] > at) line.append(text.slice(at, run[0]));
+      const stop = Math.min(run[1], end);
+      line.append(element("span", text.slice(Math.max(at, run[0]), stop), run[2]));
+      at = stop;
+      if (stop === run[1]) cursor.run++;
+    }
+    return line;
   }
   function lens(id: SymbolId) {
     const profile = profiles[id];
@@ -207,8 +252,8 @@ function pionWorkbench() {
       if (line && profiles[id]) starts.set(line, id);
     }
     const hottest = [...starts.values()].sort((a, b) => profiles[b].complexity - profiles[a].complexity)[0];
-    const text = sourceText(m.path);
-    if (text === undefined) {
+    const source = sourceText(m.path);
+    if (source === undefined) {
       for (const [line, id] of [...starts].sort(([a], [b]) => a - b)) {
         const row = element("div", undefined, "wb-line");
         row.append(element("span", line, "wb-no"), element("code", symbols[id].name.split("::").pop()));
@@ -218,7 +263,10 @@ function pionWorkbench() {
       return;
     }
     let target: HTMLElement | null = null;
-    for (const [index, source] of text.split("\n").entries()) {
+    const { text, runs } = source;
+    const cursor = { run: 0 };
+    let offset = 0;
+    for (const [index, line] of text.split("\n").entries()) {
       const id = starts.get(index + 1);
       if (id !== undefined) {
         const marker = lens(id);
@@ -226,8 +274,9 @@ function pionWorkbench() {
         code.append(marker);
       }
       const row = element("div", undefined, "wb-line");
-      row.append(element("span", index + 1, "wb-no"), element("code", source));
+      row.append(element("span", index + 1, "wb-no"), codeLine(text, offset, offset + line.length, runs, cursor));
       code.append(row);
+      offset += line.length + 1;
     }
     code.scrollTop = target ? Math.max(0, target.offsetTop - code.offsetTop - 24) : 0;
   }

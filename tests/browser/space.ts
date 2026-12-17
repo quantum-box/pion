@@ -23,6 +23,7 @@
     require(visible("#wb-tab").textContent === file.dataset.path, "Wrong file in the editor");
     require(visible("#wb-summary").innerText.includes("分岐の合計"), "Missing file figures");
     require(visible("#wb-code").innerText.includes("分岐 "), "Missing function figures");
+    require(document.querySelector("#wb-code .wb-kw"), "Missing syntax highlighting");
     require(visible("#wb-status").innerText.includes("ファイルを判定"), "Missing thresholds");
     visible("#activity [data-mode=structure]").click();
     require(document.querySelector("#workbench[hidden]"), "Quality view still covers the map");

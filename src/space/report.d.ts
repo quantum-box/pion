@@ -3,6 +3,8 @@
 interface SpacePayloads {
   workspace: WorkspaceData;
   "source-snapshot": SourceSnapshot;
+  /** Highlighted runs per file, as `<letter><gap>,<length>` in base 36 UTF-16 units. */
+  "source-highlights": SourceSnapshot;
   "pion-references": ReferenceData;
   "pion-test-plan": PlanReview | null;
 }
