@@ -540,6 +540,11 @@ function currentChangeScope() {
 function drawChangedFiles(project: Project, scope: ReturnType<typeof currentChangeScope>) {
   const { changeMarks: marks, changed, affected, changeConnections } = scope;
   const positions = new Map([...affected].map((id) => [id, project(...marks[id].position)]));
+  // A large change draws thousands of edges. Fade the unchanged ones and drop
+  // their arrows so the changed files stay readable.
+  const dense = changeConnections.length > DENSE_EDGES;
+  const faint = Math.max(0.05, Math.min(0.6, 150 / changeConnections.length));
+  const degree = new Map<number, number>();
   ctx.setLineDash([]);
   ctx.lineWidth = 1.3;
   for (const [from, to, kind, count] of changeConnections) {
@@ -563,13 +568,14 @@ function drawChangedFiles(project: Project, scope: ReturnType<typeof currentChan
     }
     ctx.setLineDash(kind === "removed" ? [5, 4] : []);
     ctx.lineWidth = kind ? 1.8 : 0.85;
-    ctx.globalAlpha = kind ? 0.95 : dependency_changes ? 0.33 : 0.6;
+    ctx.globalAlpha = kind ? 0.95 : dependency_changes ? Math.min(0.33, faint) : faint;
     ctx.strokeStyle = color;
     ctx.beginPath();
     ctx.moveTo(a.x, a.y);
     ctx.lineTo(b.x, b.y);
     ctx.stroke();
-    drawDependencyArrow(a, b, color, markerRadius(b, changed.has(to) ? 5 : 3) + 3);
+    if (kind || !dense) drawDependencyArrow(a, b, color, markerRadius(b, changed.has(to) ? 5 : 3) + 3);
+    for (const id of [from, to]) degree.set(id, (degree.get(id) ?? 0) + 1);
     visibleReviewEdges.push({ a, b, source: marks[from], target: marks[to], change: true, kind, count });
   }
   const ordered = [...positions].sort(([, a], [, b]) => a.distance - b.distance);
@@ -580,9 +586,14 @@ function drawChangedFiles(project: Project, scope: ReturnType<typeof currentChan
     const color = marks[id].removed ? "#ff8194" : isChanged ? "#ffca82" : "#9dbbdf";
     drawMarker(point, radius, color, isChanged ? 1 : depthLight(point.distance), isChanged);
   }
-  // Name changed files before neighbours, nearest first, and skip any name
-  // that would overlap one already drawn. Hovering still names every file.
-  const named = ordered.filter(([id]) => changed.has(id) || affected.size <= 12);
+  // Name changed files before neighbours, and in a large change only the most
+  // connected ones. Skip any name that would overlap one already drawn.
+  // Hovering still names every file.
+  let named = ordered.filter(([id]) => changed.has(id) || affected.size <= 12);
+  if (dense) {
+    named.sort(([a], [b]) => (degree.get(b) ?? 0) - (degree.get(a) ?? 0));
+    named = named.slice(0, DENSE_LABELS);
+  }
   named.sort(([a], [b]) => Number(changed.has(b)) - Number(changed.has(a)));
   ctx.lineWidth = 3;
   ctx.lineJoin = "round";
@@ -592,15 +603,18 @@ function drawChangedFiles(project: Project, scope: ReturnType<typeof currentChan
     const isChanged = changed.has(id);
     ctx.font = (isChanged ? "600 " : "") + "12px system-ui";
     const x = point.x + markerRadius(point, isChanged ? 5 : 3) + 5;
-    const box = new DOMRect(x - 2, point.y - 10, ctx.measureText(marks[id].path).width + 4, 18);
+    const name = marks[id].label;
+    const box = new DOMRect(x - 2, point.y - 10, ctx.measureText(name).width + 4, 18);
     if (placed.some((other) => overlaps(box, other))) continue;
     placed.push(box);
     ctx.globalAlpha = isChanged ? 1 : 0.75;
     ctx.fillStyle = marks[id].removed ? "#ff8194" : isChanged ? "#ffe2bd" : "#b9cde6";
-    ctx.strokeText(marks[id].path, x, point.y + 4);
-    ctx.fillText(marks[id].path, x, point.y + 4);
+    ctx.strokeText(name, x, point.y + 4);
+    ctx.fillText(name, x, point.y + 4);
   }
 }
+const DENSE_EDGES = 300;
+const DENSE_LABELS = 30;
 function overlaps(a: DOMRect, b: DOMRect) {
   return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
 }
@@ -1777,6 +1791,9 @@ function draw() {
       ? " ｜ 緑は追加 " + added + " 本、赤の破線は削除 " + removed + " 本、青は現在の周辺依存"
       : " ｜ 青は依存元、緑は依存先。増減の比較には --base-scip が必要です";
     if (missing) changeSummary.textContent += " ｜ スナップショットにない変更 " + missing + " 件";
+    if (changeConnections.length > DENSE_EDGES)
+      changeSummary.textContent +=
+        " ｜ 線が多いので薄く描き、名前は依存の多い " + DENSE_LABELS + " ファイルだけ出しています。上の「変更ファイル」で 1 つ選ぶと、その線だけになります";
   }
   points = cratePositions.map((position, index) => ({ ...project(...position), index }));
   function line(a: Point, b: Point, color: string, opacity: number, dashed = false) {
