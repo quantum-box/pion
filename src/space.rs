@@ -168,16 +168,20 @@ pub fn write(args: &Args, plan: Option<&TestPlan>) -> Result<(), Failure> {
 }
 
 fn write_review(output: &mut impl Write) -> std::io::Result<()> {
+    const SCRIPTS: [&[u8]; 6] = [
+        include_bytes!(concat!(env!("OUT_DIR"), "/map.js")),
+        include_bytes!(concat!(env!("OUT_DIR"), "/similarity.js")),
+        include_bytes!(concat!(env!("OUT_DIR"), "/design.js")),
+        include_bytes!(concat!(env!("OUT_DIR"), "/quality.js")),
+        include_bytes!(concat!(env!("OUT_DIR"), "/insights.js")),
+        include_bytes!(concat!(env!("OUT_DIR"), "/workbench.js")),
+    ];
     output.write_all(include_bytes!("space/insights.html"))?;
     output.write_all(b"<script>\n")?;
-    output.write_all(include_bytes!(concat!(env!("OUT_DIR"), "/map.js")))?;
-    output.write_all(include_bytes!(concat!(env!("OUT_DIR"), "/similarity.js")))?;
-    output.write_all(include_bytes!(concat!(env!("OUT_DIR"), "/design.js")))?;
-    output.write_all(include_bytes!(concat!(env!("OUT_DIR"), "/quality.js")))?;
-    output.write_all(include_bytes!(concat!(env!("OUT_DIR"), "/insights.js")))?;
-    output.write_all(include_bytes!(concat!(env!("OUT_DIR"), "/workbench.js")))?;
-    output.write_all(b"\n</script>\n")?;
-    Ok(())
+    for script in SCRIPTS {
+        output.write_all(script)?;
+    }
+    output.write_all(b"\n</script>\n")
 }
 
 fn write_json(output: &mut impl Write, value: &impl Serialize) -> Result<(), Failure> {
