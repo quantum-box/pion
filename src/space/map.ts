@@ -137,6 +137,8 @@ interface Gesture {
   start: PointerFrame;
   previous: PointerFrame;
   moved: boolean;
+  /** A right or middle button drag moves the view instead of turning it. */
+  pan: boolean;
 }
 
 let selected: number | null = null;
@@ -526,6 +528,7 @@ function drawDependencyArrow(from: Point, to: Point, color: string, inset: numbe
 }
 const changeSummary = byId("change-summary", "small");
 const mapHelp = byId("map-help", "small");
+const viewHelp = byId("view-help", "small");
 const changeFile = byId("change-file", "select");
 const changeFileLabel = byId("change-file-label", "label");
 const changeEdge = byId("change-edge", "select");
@@ -555,14 +558,15 @@ function currentChangeScope() {
   const summary = !single && crate === null && changeConnections.length > DENSE_EDGES;
   return { changeMarks, changed, affected, affectedCrates, changeConnections, summary };
 }
-function drawChangeSummary(scope: ReturnType<typeof currentChangeScope>) {
-  const { changeMarks: marks, changed, affectedCrates, changeConnections } = scope;
-  const counts = new Map<number, number>();
-  for (const id of changed) {
-    const { crate } = marks[id];
-    if (crate !== null) counts.set(crate, (counts.get(crate) ?? 0) + 1);
-  }
-  const links = new Map<string, [number, number, number]>();
+// A large change is drawn as a sky of galaxies, one per crate. Faint stars are
+// the crate's files, bright stars its changed files. Crates that depend on each
+// other a lot sit close together. Hovering a galaxy shows which way its
+// dependencies flow and how many there are.
+let hoveredGalaxy: number | null = null;
+let galaxyLayout: { key: string; positions: Map<number, Point> } | null = null;
+function crateLinks(scope: ReturnType<typeof currentChangeScope>) {
+  const { changeMarks: marks, changeConnections } = scope;
+  const links = new Map<string, [from: number, to: number, count: number]>();
   for (const [from, to] of changeConnections) {
     const [a, b] = [marks[from].crate, marks[to].crate];
     if (a === null || b === null || a === b) continue;
@@ -570,72 +574,290 @@ function drawChangeSummary(scope: ReturnType<typeof currentChangeScope>) {
     if (link) link[2]++;
     else links.set(a + ":" + b, [a, b, 1]);
   }
-  const most = Math.max(1, ...[...links.values()].map(([, , count]) => count));
-  const largest = Math.max(1, ...counts.values());
-  const radius = (crate: number) => (counts.has(crate) ? 4 + 18 * Math.sqrt(counts.get(crate)! / largest) : 3);
-  // Lay the crates flat on a ring, most changed first, with the busiest one in
-  // the middle. The 3D map stacks packages behind each other.
+  return [...links.values()];
+}
+// A small force layout: every galaxy pushes the others away, dependencies pull
+// them together, and a weak pull keeps the sky centred. Positions are in units
+// of the galaxies' own size, and are kept while the change stays the same.
+function layOutGalaxies(crates: number[], sizes: Map<number, number>, links: ReturnType<typeof crateLinks>) {
+  const key = crates.join(",") + "|" + links.length;
+  if (galaxyLayout?.key === key) return galaxyLayout.positions;
+  const golden = Math.PI * (3 - Math.sqrt(5));
+  const points = crates.map((_, i) => ({
+    x: Math.cos(i * golden) * Math.sqrt(i + 1) * 30,
+    y: Math.sin(i * golden) * Math.sqrt(i + 1) * 30,
+  }));
+  const index = new Map(crates.map((crate, i) => [crate, i]));
+  const most = Math.max(1, ...links.map(([, , count]) => count));
+  for (let step = 0; step < 300; step++) {
+    const cooling = 1 - step / 300;
+    const moves = points.map(() => ({ x: 0, y: 0 }));
+    for (let i = 0; i < points.length; i++)
+      for (let j = i + 1; j < points.length; j++) {
+        const dx = points[i].x - points[j].x;
+        const dy = points[i].y - points[j].y;
+        const distance = Math.max(1, Math.hypot(dx, dy));
+        const room = sizes.get(crates[i])! + sizes.get(crates[j])! + 24;
+        const push = (room * room) / distance / distance;
+        moves[i].x += (dx / distance) * push;
+        moves[i].y += (dy / distance) * push;
+        moves[j].x -= (dx / distance) * push;
+        moves[j].y -= (dy / distance) * push;
+      }
+    for (const [from, to, count] of links) {
+      const [i, j] = [index.get(from)!, index.get(to)!];
+      const dx = points[j].x - points[i].x;
+      const dy = points[j].y - points[i].y;
+      const pull = 0.004 * (0.3 + Math.sqrt(count / most));
+      moves[i].x += dx * pull;
+      moves[i].y += dy * pull;
+      moves[j].x -= dx * pull;
+      moves[j].y -= dy * pull;
+    }
+    points.forEach((point, i) => {
+      const x = moves[i].x - point.x * 0.01;
+      const y = moves[i].y - point.y * 0.01;
+      const length = Math.hypot(x, y);
+      const limit = 12 * cooling + 0.5;
+      point.x += length > limit ? (x / length) * limit : x;
+      point.y += length > limit ? (y / length) * limit : y;
+    });
+  }
+  // Separate any galaxies that still overlap.
+  for (let pass = 0; pass < 200; pass++) {
+    let moved = false;
+    for (let i = 0; i < points.length; i++)
+      for (let j = i + 1; j < points.length; j++) {
+        const dx = points[j].x - points[i].x;
+        const dy = points[j].y - points[i].y;
+        const distance = Math.max(0.01, Math.hypot(dx, dy));
+        const room = sizes.get(crates[i])! + sizes.get(crates[j])! + 14;
+        if (distance >= room) continue;
+        const shift = (room - distance) / 2;
+        points[i].x -= (dx / distance) * shift;
+        points[i].y -= (dy / distance) * shift;
+        points[j].x += (dx / distance) * shift;
+        points[j].y += (dy / distance) * shift;
+        moved = true;
+      }
+    if (!moved) break;
+  }
+  const positions = new Map(crates.map((crate, i) => [crate, points[i]]));
+  galaxyLayout = { key, positions };
+  return positions;
+}
+// A fixed pseudo-random sequence, so the sky looks the same on every frame.
+function seeded(seed: number) {
+  return () => {
+    seed = (seed * 1664525 + 1013904223) % 4294967296;
+    return seed / 4294967296;
+  };
+}
+function drawChangeSummary(scope: ReturnType<typeof currentChangeScope>) {
+  const { changeMarks: marks, changed, affectedCrates } = scope;
+  const counts = new Map<number, number>();
+  for (const id of changed) {
+    const { crate } = marks[id];
+    if (crate !== null) counts.set(crate, (counts.get(crate) ?? 0) + 1);
+  }
   const crates = [...affectedCrates]
     .filter((crate): crate is number => crate !== null)
-    .sort((a, b) => (counts.get(b) ?? 0) - (counts.get(a) ?? 0) || nodes[a].name.localeCompare(nodes[b].name));
+    .sort((a, b) => (counts.get(b) ?? 0) - (counts.get(a) ?? 0) || a - b);
+  const files = (crate: number) => workspaceFileGraph.crateFiles[crate];
+  const sizes = new Map(crates.map((crate) => [crate, 8 + 3.2 * Math.sqrt(files(crate).length)]));
+  const links = crateLinks(scope);
+  const layout = layOutGalaxies(crates, sizes, links);
   const width = canvas.clientWidth;
   const height = canvas.clientHeight;
-  // Keep the ring and its names clear of the controls and the footer.
-  const center = { x: width * 0.4, y: height * 0.5 };
-  const ring = Math.min(width * 0.24, height * 0.23);
-  const hub = (counts.get(crates[0]) ?? 0) > 2 * (counts.get(crates[1]) ?? 0) ? crates[0] : null;
-  const around = crates.filter((crate) => crate !== hub);
-  const angles = new Map(around.map((crate, i) => [crate, -Math.PI / 2 + (2 * Math.PI * i) / around.length]));
-  const at = (crate: number): Projection => {
-    const angle = angles.get(crate);
-    const [x, y] = angle === undefined ? [0, 0] : [Math.cos(angle) * ring, Math.sin(angle) * ring];
-    return { x: center.x + x, y: center.y + y, distance: 0, perspective: 1 };
+  const extent = (pick: (point: Point) => number, sign: number) =>
+    Math.max(...crates.map((crate) => sign * pick(layout.get(crate)!) + sizes.get(crate)!));
+  const [right, left] = [extent((point) => point.x, 1), -extent((point) => point.x, -1)];
+  const [bottom, top] = [extent((point) => point.y, 1), -extent((point) => point.y, -1)];
+  const fit = Math.min((width * 0.7) / Math.max(1, right - left), (height * 0.62) / Math.max(1, bottom - top));
+  const unit = (fit * camera.zoom) / DEFAULT_ZOOM;
+  const middle = { x: (left + right) / 2, y: (top + bottom) / 2 };
+  const at = (crate: number): Point => {
+    const point = layout.get(crate)!;
+    return {
+      x: width * 0.45 + camera.panX + (point.x - middle.x) * unit,
+      y: height * 0.56 + camera.panY + (point.y - middle.y) * unit,
+    };
   };
-  ctx.setLineDash([]);
-  for (const [a, b, count] of [...links.values()].sort(([, , x], [, , y]) => x - y)) {
-    const share = count / most;
-    ctx.globalAlpha = 0.12 + 0.7 * share;
-    ctx.lineWidth = 0.8 + 5 * Math.sqrt(share);
-    ctx.strokeStyle = "#8fc0f0";
-    const [from, to] = [at(a), at(b)];
+
+  // Background: deep space, a few nebula clouds and distant stars.
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = "#03060f";
+  ctx.fillRect(0, 0, width, height);
+  const random = seeded(7);
+  for (const [color, count] of [["#2a3d9e", 3], ["#5b2f9e", 2]] as const)
+    for (let i = 0; i < count; i++) {
+      const [x, y, r] = [random() * width, random() * height, (0.25 + random() * 0.3) * Math.max(width, height)];
+      const cloud = ctx.createRadialGradient(x, y, 0, x, y, r);
+      cloud.addColorStop(0, color);
+      cloud.addColorStop(1, "transparent");
+      ctx.globalAlpha = 0.16;
+      ctx.fillStyle = cloud;
+      ctx.fillRect(0, 0, width, height);
+    }
+  ctx.fillStyle = "#dfe9ff";
+  for (let i = 0; i < 360; i++) {
+    ctx.globalAlpha = 0.15 + random() * 0.45;
+    const size = random() < 0.92 ? 1 : 1.8;
+    ctx.fillRect(random() * width, random() * height, size, size);
+  }
+
+  // Galaxies: a nebula, a spiral disc of faint blue stars for the crate's
+  // files, warm bright stars for the changed ones, and faint lines between
+  // stars where one file depends on another inside the crate.
+  const stars = new Map<number, Point>();
+  const centres = new Map(crates.map((crate) => [crate, at(crate)]));
+  for (const crate of crates) {
+    const centre = centres.get(crate)!;
+    const size = sizes.get(crate)! * unit;
+    const members = files(crate);
+    const jitter = seeded(crate + 1);
+    const tilt = jitter() * Math.PI;
+    const arms = members.length > 12 ? 2 : 0;
+    members.forEach((id, i) => {
+      const reach = Math.sqrt((i + 0.5) / members.length);
+      const angle = arms
+        ? (i % arms) * Math.PI + reach * 4.4 + (jitter() - 0.5) * 1.1 * (1 - reach * 0.4)
+        : i * 2.39996;
+      const r = reach * size * (0.85 + jitter() * 0.3);
+      const x = Math.cos(angle) * r;
+      const y = Math.sin(angle) * r * 0.6;
+      stars.set(id, {
+        x: centre.x + x * Math.cos(tilt) - y * Math.sin(tilt),
+        y: centre.y + x * Math.sin(tilt) + y * Math.cos(tilt),
+      });
+    });
+  }
+  const shown = (crate: number) =>
+    hoveredGalaxy === null ||
+    hoveredGalaxy === crate ||
+    links.some(([from, to]) => (from === hoveredGalaxy && to === crate) || (to === hoveredGalaxy && from === crate));
+  ctx.globalCompositeOperation = "lighter";
+  for (const crate of crates) {
+    const centre = centres.get(crate)!;
+    const size = sizes.get(crate)! * unit;
+    const dim = shown(crate) ? 1 : 0.25;
+    const glow = ctx.createRadialGradient(centre.x, centre.y, 0, centre.x, centre.y, size * 1.4);
+    glow.addColorStop(0, counts.has(crate) ? "#6d5cff" : "#2f4aa8");
+    glow.addColorStop(0.45, counts.has(crate) ? "#2b2f8a" : "#16245a");
+    glow.addColorStop(1, "transparent");
+    ctx.globalAlpha = 0.45 * dim;
+    ctx.fillStyle = glow;
     ctx.beginPath();
-    ctx.moveTo(from.x, from.y);
-    ctx.quadraticCurveTo(center.x + (from.x + to.x - 2 * center.x) * 0.2, center.y + (from.y + to.y - 2 * center.y) * 0.2, to.x, to.y);
+    ctx.arc(centre.x, centre.y, size * 1.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.lineWidth = 0.6;
+  ctx.strokeStyle = "#7fd4ff";
+  // Lines add up in a busy galaxy, so each one gets fainter as there are more.
+  const inside = scope.changeConnections.filter(
+    ([from, to]) => marks[from].crate !== null && marks[from].crate === marks[to].crate && stars.has(from) && stars.has(to)
+  );
+  const lines = new Map<number, number>();
+  for (const [from] of inside) lines.set(marks[from].crate!, (lines.get(marks[from].crate!) ?? 0) + 1);
+  for (const [from, to] of inside) {
+    const crate = marks[from].crate!;
+    const [a, b] = [stars.get(from)!, stars.get(to)!];
+    const faint = Math.min(0.14, 5 / lines.get(crate)!);
+    ctx.globalAlpha = (shown(crate) ? faint : faint / 4) * (hoveredGalaxy === crate ? 2 : 1);
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
     ctx.stroke();
   }
   for (const crate of crates) {
-    const count = counts.get(crate) ?? 0;
-    const r = radius(crate);
-    const point = at(crate);
-    drawMarker(point, r, count ? "#ffca82" : "#9dbbdf", count ? 1 : 0.6, count > 0);
-    visibleChangeCrates.push({ ...point, radius: r, index: crate, count });
+    const dim = shown(crate) ? 1 : 0.25;
+    for (const id of files(crate)) {
+      const star = stars.get(id)!;
+      if (changed.has(id)) {
+        const halo = ctx.createRadialGradient(star.x, star.y, 0, star.x, star.y, 7);
+        halo.addColorStop(0, "#ffb866");
+        halo.addColorStop(1, "transparent");
+        ctx.globalAlpha = 0.55 * dim;
+        ctx.fillStyle = halo;
+        ctx.fillRect(star.x - 7, star.y - 7, 14, 14);
+        ctx.globalAlpha = dim;
+        ctx.fillStyle = "#fff4e0";
+        ctx.beginPath();
+        ctx.arc(star.x, star.y, 1.5, 0, Math.PI * 2);
+        ctx.fill();
+        visibleFilePoints.push({ ...star, distance: 0, perspective: 1, radius: 3, file: marks[id], isChanged: true });
+      } else {
+        ctx.globalAlpha = 0.55 * dim;
+        ctx.fillStyle = "#6fa8ff";
+        ctx.fillRect(star.x - 0.6, star.y - 0.6, 1.3, 1.3);
+      }
+    }
+    const centre = centres.get(crate)!;
+    const core = ctx.createRadialGradient(centre.x, centre.y, 0, centre.x, centre.y, 12);
+    core.addColorStop(0, "#ffffff");
+    core.addColorStop(0.3, counts.has(crate) ? "#ffd59a" : "#9cc4ff");
+    core.addColorStop(1, "transparent");
+    ctx.globalAlpha = dim;
+    ctx.fillStyle = core;
+    ctx.fillRect(centre.x - 12, centre.y - 12, 24, 24);
+    visibleChangeCrates.push({
+      ...centre,
+      distance: 0,
+      perspective: 1,
+      radius: Math.max(12, sizes.get(crate)! * unit * 0.5),
+      index: crate,
+      count: counts.get(crate) ?? 0,
+    });
   }
-  // Names point away from the centre so neighbours on the ring do not collide.
+  ctx.globalCompositeOperation = "source-over";
+
+  // Dependency flows of the galaxy under the pointer.
+  if (hoveredGalaxy !== null) {
+    const flows = links.filter(([from, to]) => from === hoveredGalaxy || to === hoveredGalaxy);
+    const most = Math.max(1, ...flows.map(([, , count]) => count));
+    ctx.font = "600 11px system-ui";
+    ctx.textAlign = "center";
+    for (const [from, to, count] of flows) {
+      const outgoing = from === hoveredGalaxy;
+      const [a, b] = [at(from), at(to)];
+      const bend = { x: (a.x + b.x) / 2 - (b.y - a.y) * 0.18, y: (a.y + b.y) / 2 + (b.x - a.x) * 0.18 };
+      const color = outgoing ? "#74dfbc" : "#87bdff";
+      ctx.globalAlpha = 0.35 + 0.55 * (count / most);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1 + 5 * Math.sqrt(count / most);
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.quadraticCurveTo(bend.x, bend.y, b.x, b.y);
+      ctx.stroke();
+      drawDependencyArrow(bend, b, color, 10);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = color;
+      ctx.fillText(String(count), (a.x + 2 * bend.x + b.x) / 4, (a.y + 2 * bend.y + b.y) / 4 - 4);
+    }
+    ctx.textAlign = "start";
+  }
+
+  // Names under the galaxies with changes, larger ones first.
   ctx.lineWidth = 3;
   ctx.lineJoin = "round";
-  ctx.strokeStyle = "#07111f";
-  ctx.globalAlpha = 1;
-  for (const point of visibleChangeCrates) {
-    const name = nodes[point.index].name + (point.count ? " · " + point.count : "");
-    const angle = angles.get(point.index);
-    ctx.font = (point.count ? "600 " : "") + "12px system-ui";
-    ctx.fillStyle = point.count ? "#ffe2bd" : "#9fb4cf";
-    ctx.save();
-    ctx.translate(point.x, point.y);
-    if (angle === undefined) {
-      ctx.textAlign = "center";
-      ctx.strokeText(name, 0, point.radius + 16);
-      ctx.fillText(name, 0, point.radius + 16);
-    } else {
-      const left = Math.cos(angle) < 0;
-      ctx.rotate(left ? angle + Math.PI : angle);
-      ctx.textAlign = left ? "right" : "left";
-      const x = (point.radius + 6) * (left ? -1 : 1);
-      ctx.strokeText(name, x, 4);
-      ctx.fillText(name, x, 4);
-    }
-    ctx.restore();
+  ctx.strokeStyle = "#050a14";
+  ctx.textAlign = "center";
+  const placed: DOMRect[] = [];
+  for (const point of [...visibleChangeCrates].sort((a, b) => b.count - a.count)) {
+    if (!point.count && point.index !== hoveredGalaxy) continue;
+    const name = nodes[point.index].name + (point.count ? " · 変更 " + point.count : "");
+    ctx.font = "600 12px system-ui";
+    const textWidth = ctx.measureText(name).width;
+    const y = point.y + sizes.get(point.index)! * unit * 0.6 + 16;
+    const box = new DOMRect(point.x - textWidth / 2 - 2, y - 12, textWidth + 4, 16);
+    if (placed.some((other) => overlaps(box, other))) continue;
+    placed.push(box);
+    ctx.globalAlpha = hoveredGalaxy === null || hoveredGalaxy === point.index ? 1 : 0.55;
+    ctx.fillStyle = "#ffe8c8";
+    ctx.strokeText(name, point.x, y);
+    ctx.fillText(name, point.x, y);
   }
+  ctx.textAlign = "start";
 }
 function drawChangedFiles(project: Project, scope: ReturnType<typeof currentChangeScope>) {
   if (scope.summary) {
@@ -718,6 +940,7 @@ function drawChangedFiles(project: Project, scope: ReturnType<typeof currentChan
   }
 }
 const DENSE_EDGES = 300;
+const DEFAULT_ZOOM = 110;
 const DENSE_LABELS = 30;
 function overlaps(a: DOMRect, b: DOMRect) {
   return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
@@ -726,6 +949,11 @@ function overlaps(a: DOMRect, b: DOMRect) {
 function fitChangeView() {
   if (elements["structure-view"].value !== "changes" || !workspaceFileGraph.changed.size) return;
   camera.panX = camera.panY = 0;
+  if (currentChangeScope().summary) {
+    camera.zoom = DEFAULT_ZOOM;
+    draw();
+    return;
+  }
   for (let pass = 0; pass < 2; pass++) {
     draw();
     const framed = visibleFilePoints.filter((point) => point.isChanged);
@@ -1003,7 +1231,11 @@ function showTooltip(event: PointerEvent) {
     .find((point) => Math.hypot(point.x - x, point.y - y) <= Math.max(8, point.radius + 3));
   const changeHit = codeGraph
     ? undefined
-    : visibleChangeCrates.find((point) => Math.hypot(point.x - x, point.y - y) <= point.radius + 3);
+    : visibleChangeCrates.find((point) => Math.hypot(point.x - x, point.y - y) <= point.radius);
+  if ((changeHit?.index ?? null) !== hoveredGalaxy) {
+    hoveredGalaxy = changeHit?.index ?? null;
+    draw();
+  }
   const filePoint = !codeGraph && !node && !changeHit ? filePointAt(x, y) : null;
   const file = filePoint?.file;
   const directory =
@@ -1013,7 +1245,12 @@ function showTooltip(event: PointerEvent) {
     visibleDirectories.find((point) => Math.hypot(point.x - x, point.y - y) <= point.radius + 3)?.entry;
   if (changeHit) {
     tooltip.textContent =
-      nodes[changeHit.index].name + "\n変更 " + changeHit.count + " ファイル\n押すとこのクレートの変更ファイルを表示";
+      nodes[changeHit.index].name +
+      "\nファイル " +
+      workspaceFileGraph.crateFiles[changeHit.index].length +
+      " · 変更 " +
+      changeHit.count +
+      "\n緑の線は依存先、青の線は依存元（数字は参照の本数）\n押すとこのクレートの変更ファイルを表示";
   } else if (directory) {
     const refs = directory.internal + directory.external;
     tooltip.textContent =
@@ -1890,6 +2127,7 @@ function draw() {
   changeCrateLabel.hidden = changeFileLabel.hidden || changeCrate.options.length < 3;
   changeEdgeLabel.hidden = !changeView || !dependency_changes;
   mapHelp.hidden = changeView;
+  viewHelp.hidden = !changeView;
   changeSummary.hidden = !changeView;
   if (changeScope) {
     const { changed, affected, changeConnections } = changeScope;
@@ -1906,7 +2144,7 @@ function draw() {
     if (missing) changeSummary.textContent += " ｜ スナップショットにない変更 " + missing + " 件";
     if (changeScope.summary)
       changeSummary.textContent +=
-        " ｜ 変更が大きいのでクレート単位にまとめています。数字と丸の大きさは変更ファイル数、線の太さはクレートをまたぐ依存の数です。丸を押すと、そのクレートの変更ファイルを表示します";
+        " ｜ 変更が大きいのでクレートを銀河で表示しています。暗い星はファイル、明るい星は変更ファイル、依存の多いクレートほど近くにあります。銀河にカーソルを乗せると依存の流れ、押すと中の変更ファイルを表示します";
     else if (changeConnections.length > DENSE_EDGES)
       changeSummary.textContent +=
         " ｜ 線が多いので薄く描き、名前は依存の多い " + DENSE_LABELS + " ファイルだけ出しています。「変更ファイル」で 1 つ選ぶと、その線だけになります";
@@ -1923,7 +2161,7 @@ function draw() {
   }
   const floor = -1.4;
   const gridExtent = 3;
-  for (let i = -4; i <= 4; i++) {
+  for (let i = -4; i <= (changeScope?.summary ? -5 : 4); i++) {
     const coordinate = (i * gridExtent) / 4;
     const opacity = i === 0 ? 0.34 : Math.abs(i) === 4 ? 0.26 : 0.14;
     line(project(-gridExtent, floor, coordinate), project(gridExtent, floor, coordinate), "#7399bf", opacity);
@@ -2051,7 +2289,7 @@ elements.mode.onchange = () => {
 };
 elements.kind.onchange = renderSelection;
 elements["structure-view"].onchange = () => {
-  Object.assign(camera, { zoom: 110, panX: 0, panY: 0 });
+  Object.assign(camera, { zoom: DEFAULT_ZOOM, panX: 0, panY: 0 });
   draw();
   fitChangeView();
 };
@@ -2067,19 +2305,33 @@ function orbit(horizontal: number, vertical: number) {
   camera.yaw = ((((yaw + 180) % 360) + 360) % 360) - 180;
   camera.pitch = Math.max(-80, Math.min(80, camera.pitch + vertical));
 }
-function zoomBy(factor: number) {
-  if (codeGraph) localZoom = Math.max(60, Math.min(220, localZoom * factor));
-  else camera.zoom = Math.max(45, Math.min(700, camera.zoom * factor));
+// Zoom around `at`, a point on the canvas, so what is under the pointer stays put.
+function zoomBy(factor: number, at?: Point) {
+  if (codeGraph) {
+    localZoom = Math.max(60, Math.min(220, localZoom * factor));
+    return;
+  }
+  const before = camera.zoom;
+  camera.zoom = Math.max(45, Math.min(700, camera.zoom * factor));
+  if (!at) return;
+  const scale = camera.zoom / before;
+  camera.panX = at.x - canvas.clientWidth / 2 - (at.x - canvas.clientWidth / 2 - camera.panX) * scale;
+  camera.panY = at.y - canvas.clientHeight / 2 - (at.y - canvas.clientHeight / 2 - camera.panY) * scale;
 }
 canvas.addEventListener(
   "wheel",
   (event) => {
     event.preventDefault();
     const units = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? canvas.clientHeight : 1;
+    const rect = canvas.getBoundingClientRect();
     if (event.ctrlKey || event.metaKey) {
-      zoomBy(Math.exp(-event.deltaY * units * 0.004));
-    } else {
+      zoomBy(Math.exp(-event.deltaY * units * 0.004), { x: event.clientX - rect.left, y: event.clientY - rect.top });
+    } else if (event.shiftKey || codeGraph) {
       orbit(event.deltaX * units * 0.35, -event.deltaY * units * 0.35);
+    } else {
+      // Scrolling, or a two-finger swipe on a trackpad, moves the view.
+      camera.panX -= event.deltaX * units;
+      camera.panY -= event.deltaY * units;
     }
     draw();
   },
@@ -2095,13 +2347,13 @@ function pointerFrame() {
   };
 }
 canvas.onpointerdown = (event) => {
-  if (event.pointerType === "mouse" && event.button !== 0) return;
+  if (event.pointerType === "mouse" && event.button > 2) return;
   hideTooltip();
   canvas.setPointerCapture(event.pointerId);
   pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
   if (!gesture) {
     const frame = pointerFrame();
-    gesture = { start: frame, previous: frame, moved: false };
+    gesture = { start: frame, previous: frame, moved: false, pan: event.button !== 0 };
   } else {
     gesture.previous = pointerFrame();
     gesture.moved = true;
@@ -2120,7 +2372,7 @@ canvas.onpointermove = (event) => {
   const { previous } = gesture;
   const dx = frame.x - previous.x;
   const dy = frame.y - previous.y;
-  if (event.shiftKey && !codeGraph) {
+  if ((event.shiftKey || gesture.pan) && !codeGraph) {
     camera.panX += dx;
     camera.panY += dy;
   } else {
@@ -2136,7 +2388,7 @@ function finishPointer(event: PointerEvent, selectPoint: boolean) {
     gesture.previous = pointerFrame();
     return;
   }
-  if (gesture && !gesture.moved && selectPoint) {
+  if (gesture && !gesture.moved && !gesture.pan && selectPoint) {
     const rect = canvas.getBoundingClientRect();
     const x = event.clientX - rect.left;
     const y = event.clientY - rect.top;
@@ -2147,7 +2399,7 @@ function finishPointer(event: PointerEvent, selectPoint: boolean) {
     );
     const crate = codeGraph
       ? undefined
-      : visibleChangeCrates.find((point) => Math.hypot(point.x - x, point.y - y) <= point.radius + 3);
+      : visibleChangeCrates.find((point) => Math.hypot(point.x - x, point.y - y) <= point.radius);
     const file = !codeGraph && !nearby.length && !crate ? filePointAt(x, y)?.file : null;
     if (crate) {
       changeCrate.value = String(crate.index);
@@ -2167,7 +2419,20 @@ function finishPointer(event: PointerEvent, selectPoint: boolean) {
   gesture = null;
 }
 canvas.onpointerup = (event) => finishPointer(event, true);
-canvas.onpointerleave = hideTooltip;
+canvas.oncontextmenu = (event) => event.preventDefault();
+// Double-click brings the view back to the centre.
+canvas.ondblclick = () => {
+  if (codeGraph) return;
+  Object.assign(camera, { panX: 0, panY: 0 });
+  if (elements["structure-view"].value === "changes") fitChangeView();
+  else draw();
+};
+canvas.onpointerleave = () => {
+  hideTooltip();
+  if (hoveredGalaxy === null) return;
+  hoveredGalaxy = null;
+  draw();
+};
 canvas.onpointercancel = (event) => finishPointer(event, false);
 canvas.onlostpointercapture = (event) => finishPointer(event, false);
 const workspaceFileGraph = buildWorkspaceFileGraph();
