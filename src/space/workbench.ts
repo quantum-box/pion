@@ -127,13 +127,51 @@ function pionWorkbench() {
   function badge(text: string | number, level: string) {
     return element("span", text, "wb-badge wb-" + level);
   }
-  function fileRow(m: DesignModule) {
+  // Each crate's files as a directory tree from the crate's own directory.
+  type Folder = { name: string; path: string; folders: Map<string, Folder>; files: DesignModule[]; found: number };
+  const folders = new Map<string, Folder>();
+  function folderOf(name: string, files: DesignModule[]) {
+    let root = folders.get(name);
+    if (root) return root;
+    const manifest = nodes.find((node) => node.name === name)?.path;
+    const base = manifest?.replace(/Cargo[.]toml$/, "") ?? "";
+    root = { name, path: name, folders: new Map(), files: [], found: 0 };
+    for (const m of files) {
+      const found = byPath.get(m.path)?.length ?? 0;
+      const parts = (m.path.startsWith(base) ? m.path.slice(base.length) : m.path).split("/").slice(0, -1);
+      let folder = root;
+      folder.found += found;
+      for (const part of parts) {
+        let next = folder.folders.get(part);
+        if (!next) folder.folders.set(part, (next = { name: part, path: folder.path + "/" + part, folders: new Map(), files: [], found: 0 }));
+        folder = next;
+        folder.found += found;
+      }
+      folder.files.push(m);
+    }
+    folders.set(name, root);
+    return root;
+  }
+  // The folders on the way to a file, so that showing it can open them.
+  function ancestors(m: DesignModule) {
+    const result: string[] = [];
+    const visit = (folder: Folder): boolean => {
+      if (folder.files.includes(m)) return true;
+      for (const child of folder.folders.values())
+        if (visit(child)) return result.push(child.path), true;
+      return false;
+    };
+    visit(folderOf(m.package, crates.get(m.package) ?? []));
+    return result;
+  }
+  const indent = (row: HTMLElement, depth: number) => (row.style.paddingLeft = 6 + depth * 12 + "px");
+  function fileRow(m: DesignModule, depth: number) {
     const row = element("button", undefined, "wb-file");
     row.type = "button";
     row.dataset.path = m.path;
     row.setAttribute("aria-current", String(m.path === current));
-    const name = m.path.split("/").slice(-2).join("/");
-    row.append(element("span", name, "wb-name"));
+    indent(row, depth);
+    row.append(element("span", "RS", "tab-icon"), element("span", m.path.split("/").pop(), "wb-name"));
     row.title = m.path;
     if (edited.has(m.path)) row.append(badge("変更", "edited"));
     const found = byPath.get(m.path);
@@ -142,13 +180,39 @@ function pionWorkbench() {
     row.ondblclick = () => show(m.path, true);
     return row;
   }
+  function toggle(key: string) {
+    if (open.has(key)) open.delete(key);
+    else open.add(key);
+    renderTree();
+  }
+  const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name);
+  // Folders first, then files, by name. A folder holding only one folder is
+  // shown merged with it, as editors compact such chains.
+  function renderFolder(folder: Folder, depth: number) {
+    for (let child of [...folder.folders.values()].sort(byName)) {
+      let label = child.name;
+      while (!child.files.length && child.folders.size === 1) {
+        child = [...child.folders.values()][0];
+        label += "/" + child.name;
+      }
+      const key = child.path;
+      const row = element("button", undefined, "wb-dir");
+      row.type = "button";
+      row.setAttribute("aria-expanded", String(open.has(key)));
+      indent(row, depth);
+      row.append(element("span", open.has(key) ? "▾" : "▸", "wb-chevron"), element("span", label, "wb-name"));
+      if (child.found) row.append(badge(child.found, "count"));
+      row.onclick = () => toggle(key);
+      tree.append(row);
+      if (open.has(key)) renderFolder(child, depth + 1);
+    }
+    const files = [...folder.files].sort((a, b) => a.path.localeCompare(b.path));
+    for (const m of files) tree.append(fileRow(m, depth));
+  }
   function renderTree() {
     tree.replaceChildren();
     for (const [name, files] of crateOrder) {
-      // Findings first, then edited files, each by complexity.
-      const flagged = files
-        .filter((m) => byPath.has(m.path) || edited.has(m.path))
-        .sort((a, b) => Number(byPath.has(b.path)) - Number(byPath.has(a.path)) || b.complexity - a.complexity);
+      const root = folderOf(name, files);
       const head = element("button", undefined, "wb-crate");
       head.type = "button";
       head.setAttribute("aria-expanded", String(open.has(name)));
@@ -156,23 +220,10 @@ function pionWorkbench() {
       bar.style.width = Math.max(2, (56 * total(files)) / largest) + "px";
       bar.title = "複雑さの合計 " + number(total(files)) + "（全体の " + Math.round((100 * total(files)) / all) + "%）";
       head.append(element("span", open.has(name) ? "▾" : "▸", "wb-chevron"), element("span", name, "wb-name"), bar);
-      const count = files.reduce((n, m) => n + (byPath.get(m.path)?.length ?? 0), 0);
-      if (count) head.append(badge(count, "count"));
-      head.onclick = () => {
-        if (open.has(name)) open.delete(name);
-        else open.add(name);
-        renderTree();
-      };
+      if (root.found) head.append(badge(root.found, "count"));
+      head.onclick = () => toggle(name);
       tree.append(head);
-      if (!open.has(name)) continue;
-      // Findings and edits first, then the most complex of the rest.
-      const rest = files
-        .filter((m) => !flagged.includes(m))
-        .sort((a, b) => b.complexity - a.complexity)
-        .slice(0, Math.max(0, 12 - flagged.length));
-      for (const m of [...flagged, ...rest]) tree.append(fileRow(m));
-      if (flagged.length + rest.length < files.length)
-        tree.append(element("small", "ほか " + (files.length - flagged.length - rest.length) + " ファイル", "wb-more"));
+      if (open.has(name)) renderFolder(root, 1);
     }
   }
 
@@ -250,10 +301,12 @@ function pionWorkbench() {
     const m = moduleByPath.get(path);
     if (!m) return;
     current = path;
+    open.add(m.package);
+    for (const key of ancestors(m)) open.add(key);
     fileTab(path, keep);
     selectView("file", path);
-    open.add(m.package);
     renderTree();
+    tree.querySelector<HTMLElement>(".wb-file[aria-current=true]")?.scrollIntoView({ block: "nearest" });
     for (const row of problems.querySelectorAll<HTMLElement>("[data-path]"))
       row.setAttribute("aria-current", String(row.dataset.path === path));
     crumbs.replaceChildren();

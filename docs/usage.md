@@ -397,9 +397,10 @@ cargo pion space
 Open `target/pion/space.html` in a browser. The standalone page shows Cargo
 dependencies, transitive impact and shortest paths. Drill into a crate to
 browse its Rust files and view declarations and references in 3D.
-The page is laid out as an editor window. The explorer on the left lists
-crates and their files, the panel below lists the quality findings, and
-the editor tabs hold the map, the design review and the files you open.
+The page is laid out as an editor window. The explorer on the left shows
+each crate's files as a directory tree, the panel below lists the quality
+findings, and the editor tabs hold the map, the design review and the
+files you open.
 A click opens a file in a preview tab that the next file replaces; a
 double click keeps it. Ctrl+B hides the explorer and Ctrl+J the panel.
 

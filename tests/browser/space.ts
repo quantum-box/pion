@@ -19,6 +19,7 @@
   try {
     // The quality view opens first, laid out as an editor window; the map
     // and the review are editor tabs beside the files.
+    require(document.querySelector("#wb-tree .wb-dir[aria-expanded=true]"), "Folders of the open file not expanded");
     const file = visible("#wb-tree .wb-file");
     file.click();
     const path = file.dataset.path!;

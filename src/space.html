@@ -282,15 +282,14 @@ aside button, #code-relations button { padding: 4px 8px; text-align: left; overf
 .wb-explorer { position: fixed; z-index: 20; top: 0; bottom: var(--status); left: var(--act); width: var(--side); overflow: auto; padding: 0 6px 10px; background: #0e1520; border-right: 1px solid var(--border); }
 :root.no-side .wb-explorer { display: none; }
 .wb-explorer h2 { position: sticky; top: 0; z-index: 1; height: var(--tabs); display: flex; align-items: center; margin: 0 -6px 4px; padding: 0 12px; background: #0e1520; text-transform: uppercase; }
-:is(.wb-crate, .wb-file, .wb-problem, .wb-chip) { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; text-align: left; }
-.wb-crate, .wb-file { display: flex; align-items: center; gap: 6px; width: 100%; padding: 3px 6px; border-radius: 4px; }
-.wb-file { padding-left: 22px; font-size: .82rem; }
-:is(.wb-crate, .wb-file, .wb-problem):hover { background: #172235; }
+:is(.wb-crate, .wb-dir, .wb-file, .wb-problem, .wb-chip) { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; text-align: left; }
+.wb-crate, .wb-dir, .wb-file { display: flex; align-items: center; gap: 6px; width: 100%; padding: 3px 6px; border-radius: 4px; }
+.wb-dir, .wb-file { font-size: .82rem; }
+:is(.wb-crate, .wb-dir, .wb-file, .wb-problem):hover { background: #172235; }
 :is(.wb-file, .wb-problem)[aria-current=true] { background: #1d2d45; }
 .wb-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wb-chevron { width: 10px; color: var(--muted); }
 .wb-bar { height: 4px; border-radius: 2px; background: #e0a85a; flex: none; }
-.wb-more { display: block; padding: 2px 22px 6px; }
 .wb-badge { flex: none; padding: 0 6px; border-radius: 8px; font-size: .7rem; line-height: 1.6; }
 .wb-danger { color: #ffb4b4; background: #4a1f25; }
 .wb-warning { color: #ffd59a; background: #46351a; }
