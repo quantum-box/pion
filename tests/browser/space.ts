@@ -197,6 +197,8 @@
     structure.value = "changes";
     structure.dispatchEvent(new Event("change", { bubbles: true }));
     require(visible("#change-summary").innerText.includes("変更"), "Missing change summary");
+    require(!visible("#structure-view").closest(".reviewing")?.querySelector(".general:not([hidden])")?.checkVisibility(),
+      "Review shows unrelated filters");
     require(visible("#change-file", HTMLSelectElement).options.length > 1, "Missing changed file");
     const canvas = visible("canvas", HTMLCanvasElement);
     const drawing = canvas.getContext("2d");

@@ -110,6 +110,9 @@ canvas:active { cursor: grabbing; }
 #scene-controls #browse-insights { color: #cde5ff; border-color: #80b9ee80; background: #294c71a6; }
 #scene-controls #browse-insights:hover { background: #38618b; }
 #scene .filters { margin: 0; pointer-events: auto; }
+/* A change review only needs the view and the change pickers. */
+#crate-filters.reviewing .general { display: none; }
+#crate-filters.reviewing { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 #change-file-label { grid-column: span 2; }
 #change-crate-label[hidden] + #change-file-label { grid-column: 1 / -1; }
 #scene #scene-toolbar { padding: 0; }
@@ -264,15 +267,15 @@ aside button, #code-relations button { padding: 4px 8px; text-align: left; overf
 <main id="scene" aria-label="3D依存グラフ">
 <div id="scene-controls">
 <div class="controls filters" id="crate-filters">
-<label>領域<select id="group"><option value="">すべて</option></select></label>
-<label>クレートを検索<input id="search" type="search" placeholder="名前またはパス"></label>
-<label>クレート<select id="crate"></select></label>
-<label>分析<select id="mode"><option value="direct">直接依存</option><option value="impact">変更の波及範囲</option><option value="upstream">間接依存先</option></select></label>
+<label class="general">領域<select id="group"><option value="">すべて</option></select></label>
+<label class="general">クレートを検索<input id="search" type="search" placeholder="名前またはパス"></label>
+<label class="general">クレート<select id="crate"></select></label>
+<label class="general">分析<select id="mode"><option value="direct">直接依存</option><option value="impact">変更の波及範囲</option><option value="upstream">間接依存先</option></select></label>
 <label>構造の表示<select id="structure-view"><option value="all">構造と参照</option><option value="tree">ディレクトリ構造</option><option value="review">レイヤーの逆向き参照</option><option value="changes">差分レビュー</option></select></label>
 <label id="change-crate-label" hidden>変更クレート<select id="change-crate"><option value="">まとめて表示</option></select></label>
 <label id="change-file-label" hidden>変更ファイル<select id="change-file"><option value="">変更全体</option></select></label>
 <label id="change-edge-label" hidden>表示する参照<select id="change-edge"><option value="all">周辺の依存を含む</option><option value="delta">増減した依存のみ</option></select></label>
-<label><span>依存種別</span><select id="kind"><option value="normal">通常依存</option><option value="all">通常・開発・ビルド</option></select></label>
+<label class="general"><span>依存種別</span><select id="kind"><option value="normal">通常依存</option><option value="all">通常・開発・ビルド</option></select></label>
 </div>
 <div id="scene-toolbar">
 <div class="scene-actions">
@@ -327,7 +330,7 @@ aside button, #code-relations button { padding: 4px 8px; text-align: left; overf
   </details>
   <p><button id="open-code-graph" type="button" disabled>選択したファイルを3Dで見る</button> <button id="source-file-dependencies" type="button" hidden>このファイルの依存を3Dで見る</button></p>
   <div id="source-path"></div>
-  <p id="source-review-hint" hidden>下線付きの行番号を選ぶと、関数の影響範囲を調べられます。</p>
+  <p id="source-review-hint" hidden>下線付きの行番号で関数の影響範囲を調べられます。</p>
   <pre id="source-lines" aria-label="行番号付きRustソース" tabindex="0" hidden></pre>
 </section>
 </div>

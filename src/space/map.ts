@@ -543,6 +543,9 @@ const changeCrateLabel = byId("change-crate-label", "label");
 changeFile.onchange = changeEdge.onchange = draw;
 changeCrate.onchange = () => {
   changeFile.value = "";
+  // The crate picker is hidden while reviewing, so the source panel follows
+  // the changed crate instead.
+  if (changeCrate.value !== "") choose(Number(changeCrate.value));
   fitChangeView();
 };
 // A large change opens as one bubble per crate. Choosing a crate or a file
@@ -1686,6 +1689,53 @@ for (const id of insights?.functions ?? []) {
 }
 const sourcePayload = payload("source-snapshot");
 const sourceHighlights = payload("source-highlights");
+// The generator encodes tree-sitter highlights as `<letter><gap>,<length>`
+// runs in base 36, counted in UTF-16 units from the end of the previous run.
+const highlightClasses: Record<string, string> = {
+  A: "attr",
+  C: "comment",
+  F: "fn",
+  K: "kw",
+  L: "label",
+  M: "macro",
+  N: "const",
+  S: "str",
+  T: "type",
+};
+function highlightRuns(encoded: string) {
+  const runs: [start: number, end: number, className: string][] = [];
+  let at = 0;
+  for (const [, letter, gap, length] of encoded.matchAll(/([A-Z])([0-9a-z]+),([0-9a-z]+)/g)) {
+    at += parseInt(gap, 36);
+    const end = at + parseInt(length, 36);
+    runs.push([at, end, "wb-" + highlightClasses[letter]]);
+    at = end;
+  }
+  return runs;
+}
+// One line of code, split into highlighted spans. A run may cross lines, so
+// `cursor` carries the run in progress from one line to the next.
+function codeLine(text: string, start: number, end: number, runs: ReturnType<typeof highlightRuns>, cursor: { run: number }) {
+  const line = document.createElement("code");
+  let at = start;
+  while (cursor.run < runs.length && runs[cursor.run][1] <= at) cursor.run++;
+  while (at < end) {
+    const run = runs[cursor.run];
+    if (!run || run[0] >= end) {
+      line.append(text.slice(at, end));
+      break;
+    }
+    if (run[0] > at) line.append(text.slice(at, run[0]));
+    const stop = Math.min(run[1], end);
+    const span = document.createElement("span");
+    span.className = run[2];
+    span.textContent = text.slice(Math.max(at, run[0]), stop);
+    line.append(span);
+    at = stop;
+    if (stop === run[1]) cursor.run++;
+  }
+  return line;
+}
 browseDetails.onclick = () => setPanel(openPanel === "details" ? null : "details");
 browseSource.onclick = () => {
   if (openPanel === "source") {
@@ -2113,7 +2163,11 @@ function renderFile() {
   byId("source-review-hint", "p").hidden = !atLine;
   if (!path) return;
   const fragment = document.createDocumentFragment();
-  sourceFiles[path].split("\n").forEach((line, index) => {
+  const text = sourceFiles[path];
+  const runs = highlightRuns((sourceCrate != null && sourceHighlights[sourceCrate]?.[path]) || "");
+  const cursor = { run: 0 };
+  let offset = 0;
+  text.split("\n").forEach((line, index) => {
     const number = index + 1;
     const row = document.createElement("span");
     row.className = "source-line";
@@ -2131,9 +2185,8 @@ function renderFile() {
       gutter.setAttribute("aria-label", number + " 行目 · " + gutter.title);
       gutter.setAttribute("aria-haspopup", "dialog");
     }
-    const code = document.createElement("code");
-    code.textContent = line;
-    row.append(gutter, code);
+    row.append(gutter, codeLine(text, offset, offset + line.length, runs, cursor));
+    offset += line.length + 1;
     fragment.append(row);
     const match = line.match(declaration);
     if (match) symbols.add(new Option(match[1] + " " + match[2] + " (" + number + "行)", String(number)));
@@ -2376,6 +2429,7 @@ function draw() {
   const changeView = elements["structure-view"].value === "changes";
   const changeScope = changeView ? currentChangeScope() : null;
   changeFileLabel.hidden = !changeView || !workspaceFileGraph.changed.size;
+  crateFilters.classList.toggle("reviewing", changeView);
   changeCrateLabel.hidden = changeFileLabel.hidden || changeCrate.options.length < 3;
   changeEdgeLabel.hidden = !changeView || !dependency_changes;
   mapHelp.hidden = changeView;

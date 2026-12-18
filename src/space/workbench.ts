@@ -163,50 +163,6 @@ function pionWorkbench() {
     }
     return undefined;
   }
-  // The generator encodes tree-sitter highlights as `<letter><gap>,<length>`
-  // runs in base 36, counted in UTF-16 units from the end of the previous run.
-  const highlightClasses: Record<string, string> = {
-    A: "attr",
-    C: "comment",
-    F: "fn",
-    K: "kw",
-    L: "label",
-    M: "macro",
-    N: "const",
-    S: "str",
-    T: "type",
-  };
-  function highlightRuns(encoded: string) {
-    const runs: [start: number, end: number, className: string][] = [];
-    let at = 0;
-    for (const [, letter, gap, length] of encoded.matchAll(/([A-Z])([0-9a-z]+),([0-9a-z]+)/g)) {
-      at += parseInt(gap, 36);
-      const end = at + parseInt(length, 36);
-      runs.push([at, end, "wb-" + highlightClasses[letter]]);
-      at = end;
-    }
-    return runs;
-  }
-  // One line of code, split into highlighted spans. A run may cross lines, so
-  // `cursor` carries the run in progress from one line to the next.
-  function codeLine(text: string, start: number, end: number, runs: ReturnType<typeof highlightRuns>, cursor: { run: number }) {
-    const line = document.createElement("code");
-    let at = start;
-    while (cursor.run < runs.length && runs[cursor.run][1] <= at) cursor.run++;
-    while (at < end) {
-      const run = runs[cursor.run];
-      if (!run || run[0] >= end) {
-        line.append(text.slice(at, end));
-        break;
-      }
-      if (run[0] > at) line.append(text.slice(at, run[0]));
-      const stop = Math.min(run[1], end);
-      line.append(element("span", text.slice(Math.max(at, run[0]), stop), run[2]));
-      at = stop;
-      if (stop === run[1]) cursor.run++;
-    }
-    return line;
-  }
   function lens(id: SymbolId) {
     const profile = profiles[id];
     const callers = symbols[id].dependents.length;
