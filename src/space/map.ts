@@ -708,7 +708,15 @@ function separate(points: Point[], radii: number[], margin: number) {
 // ring, grouped by crate. Lines are real dependencies: cyan inside the crate,
 // green to what a changed file depends on, blue from what depends on it.
 let hoveredStar: number | null = null;
-let constellationLayout: { key: string; stars: Map<number, Point3>; groups: { name: string; at: Point3; outer: boolean }[] } | null =
+// `weight` ranks names when there is no room for all of them: changed files
+// for a directory, touched files for another crate.
+interface ConstellationGroup {
+  name: string;
+  at: Point3;
+  outer: boolean;
+  weight: number;
+}
+let constellationLayout: { key: string; stars: Map<number, Point3>; groups: ConstellationGroup[] } | null =
   null;
 function layOutConstellation(scope: ReturnType<typeof currentChangeScope>, home: number | null, degree: Map<number, number>) {
   const { changeMarks: marks, changed, affected } = scope;
@@ -726,7 +734,7 @@ function layOutConstellation(scope: ReturnType<typeof currentChangeScope>, home:
     groups.set(name, [...(groups.get(name) ?? []), id]);
   }
   const stars = new Map<number, Point3>();
-  const groups: { name: string; at: Point3; outer: boolean }[] = [];
+  const groups: ConstellationGroup[] = [];
   // Files of a group fill a small sphere, most connected first.
   const place = (ids: number[], centre: Point3, size: number) =>
     ids.sort(byDegree).forEach((id, i) => {
@@ -752,7 +760,12 @@ function layOutConstellation(scope: ReturnType<typeof currentChangeScope>, home:
     const depth = name === "." ? 0 : name.split("/").length - 1;
     const centre = { x: centres[i].x, y: 90 - depth * 90, z: centres[i].y };
     place(ids, centre, sizes[i]);
-    groups.push({ name, at: { ...centre, y: centre.y + sizes[i] * 0.7 + 12 }, outer: false });
+    groups.push({
+      name,
+      at: { ...centre, y: centre.y + sizes[i] * 0.7 + 12 },
+      outer: false,
+      weight: ids.filter((id) => changed.has(id)).length,
+    });
   });
   // Other crates on a ring around them, each given an arc for its files.
   const reach = Math.max(80, ...centres.map((centre, i) => Math.hypot(centre.x, centre.y) + sizes[i])) + 110;
@@ -771,6 +784,7 @@ function layOutConstellation(scope: ReturnType<typeof currentChangeScope>, home:
       name,
       at: { x: Math.cos(angle) * (reach + 40), y: lift + size + 10, z: Math.sin(angle) * (reach + 40) },
       outer: true,
+      weight: ids.length,
     });
   }
   constellationLayout = { key, stars, groups };
@@ -851,13 +865,14 @@ function drawConstellation(scope: ReturnType<typeof currentChangeScope>, project
     visibleFilePoints.push({ ...star, radius: 4, file: marks[id], isChanged: changed.has(id) });
   }
   ctx.globalCompositeOperation = "source-over";
-  // Names: the hovered file, constellations and crates, then the most
-  // depended-on changed files.
+  // Names: the hovered file and its directory first, then directories with
+  // the most changes, other crates, and the most depended-on changed files.
+  // Directories show their last part only; zooming in makes room for more.
   const placed: DOMRect[] = [];
   const label = (text: string, point: Point, font: string, color: string) => {
     ctx.font = font;
     const textWidth = ctx.measureText(text).width;
-    const box = new DOMRect(point.x - textWidth / 2 - 2, point.y - 12, textWidth + 4, 16);
+    const box = new DOMRect(point.x - textWidth / 2 - 8, point.y - 15, textWidth + 16, 21);
     if (placed.some((other) => overlaps(box, other))) return;
     placed.push(box);
     ctx.globalAlpha = 1;
@@ -869,16 +884,27 @@ function drawConstellation(scope: ReturnType<typeof currentChangeScope>, project
   ctx.lineJoin = "round";
   ctx.strokeStyle = "#050a14";
   ctx.textAlign = "center";
+  const inner = groups.filter((group) => !group.outer).sort((a, b) => b.weight - a.weight);
+  const outer = groups.filter((group) => group.outer).sort((a, b) => b.weight - a.weight);
+  const tail = (name: string, parts: number) => name.split("/").slice(-parts).join("/");
+  const short = (name: string) =>
+    inner.some((other) => other.name !== name && tail(other.name, 1) === tail(name, 1)) ? tail(name, 2) : tail(name, 1);
+  const room = Math.round((10 * camera.zoom) / DEFAULT_ZOOM);
   if (hoveredStar !== null && projected.has(hoveredStar)) {
     const point = projected.get(hoveredStar)!;
-    label(marks[hoveredStar].label, { x: point.x, y: point.y - 12 }, "600 12px system-ui", "#ffffff");
+    label(marks[hoveredStar].label, { x: point.x, y: point.y - 14 }, "600 12px system-ui", "#ffffff");
+    const home = inner.find((group) => marks[hoveredStar!].path.startsWith(group.name + "/"));
+    if (home) label(home.name, at(home.at), "600 12px system-ui", "#d6ecff");
   }
-  for (const group of groups)
-    label(group.name, at(group.at), group.outer ? "11px system-ui" : "600 11px system-ui", group.outer ? "#b4a8ff" : "#9fd0ff");
-  const named = [...changed].sort((a, b) => (degree.get(b) ?? 0) - (degree.get(a) ?? 0)).slice(0, 18);
+  for (const group of inner.slice(0, room)) label(short(group.name), at(group.at), "600 11px system-ui", "#9fd0ff");
+  for (const group of outer) label(group.name, at(group.at), "11px system-ui", "#b4a8ff");
+  const named = [...changed].sort((a, b) => (degree.get(b) ?? 0) - (degree.get(a) ?? 0)).slice(0, room);
   for (const id of named) {
     const point = projected.get(id)!;
-    label(marks[id].path.split("/").pop()!, { x: point.x, y: point.y + 16 }, "11px system-ui", "#ffe2bd");
+    // `mod.rs` and friends say nothing alone, so they keep their directory.
+    const parts = marks[id].path.split("/");
+    const name = /^(mod|lib|main)[.]rs$/.test(parts.at(-1)!) ? parts.slice(-2).join("/") : parts.at(-1)!;
+    label(name, { x: point.x, y: point.y + 16 }, "11px system-ui", "#ffe2bd");
   }
   ctx.textAlign = "start";
 }
