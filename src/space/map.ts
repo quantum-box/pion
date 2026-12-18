@@ -910,18 +910,42 @@ function drawConstellation(scope: ReturnType<typeof currentChangeScope>, project
 }
 // Clicking a galaxy flies into it, then shows its constellations.
 function flyInto(crate: number, centre: Point) {
+  fly(1.12, centre, () => {
+    changeCrate.value = String(crate);
+    changeCrate.onchange!(new Event("change"));
+  });
+}
+// Leaving a crate pulls back out of its constellations, then the galaxies
+// settle from close in, so the way out mirrors the way in.
+function flyOut() {
+  fly(1 / 1.12, { x: canvas.clientWidth / 2, y: canvas.clientHeight / 2 }, () => {
+    changeCrate.value = "";
+    fitChangeView();
+    const target = camera.zoom;
+    const start = performance.now();
+    const settle = (now: number) => {
+      const progress = Math.min(1, (now - start) / 450);
+      camera.zoom = target * (1 + 0.8 * (1 - progress) ** 3);
+      draw();
+      if (progress < 1) requestAnimationFrame(settle);
+    };
+    requestAnimationFrame(settle);
+  });
+}
+// Zooms by `factor` each frame while the map fades out, switches the view
+// with `then`, and fades the new view in.
+function fly(factor: number, centre: Point, then: () => void) {
   const start = performance.now();
   const step = (now: number) => {
     const progress = Math.min(1, (now - start) / 450);
-    zoomBy(1.12, centre);
+    zoomBy(factor, centre);
     canvas.style.opacity = String(1 - progress * 0.9);
     draw();
     if (progress < 1) {
       requestAnimationFrame(step);
       return;
     }
-    changeCrate.value = String(crate);
-    changeCrate.onchange!(new Event("change"));
+    then();
     canvas.style.transition = "opacity .4s";
     requestAnimationFrame(() => (canvas.style.opacity = "1"));
     setTimeout(() => (canvas.style.transition = ""), 450);
@@ -1643,6 +1667,21 @@ function showTooltip(event: PointerEvent) {
 }
 const crateFilters = byId("crate-filters", "div");
 const toggleFilters = byId("toggle-filters", "button");
+const changeBack = byId("change-back", "button");
+function zoomedIntoChange() {
+  return elements["structure-view"].value === "changes" && (changeFile.value !== "" || changeCrate.value !== "");
+}
+// Steps back out of a change: from one file to its crate, then to all crates.
+function zoomOutOfChange() {
+  hoveredStar = null;
+  if (changeFile.value || !changeCrate.value) {
+    changeFile.value = "";
+    fitChangeView();
+    return;
+  }
+  flyOut();
+}
+changeBack.onclick = zoomOutOfChange;
 const browseDetails = byId("browse-details", "button");
 const browseSource = byId("browse-source", "button");
 const detailsPanel = byId("details-panel", "aside");
@@ -1653,8 +1692,21 @@ const sceneFooter = required(document.querySelector<HTMLElement>(".scene-footer"
 const pointers = new Map<number, Point>();
 let gesture: Gesture | null = null;
 let openPanel: Panel | null = null;
+// The panels live in a right-hand pane with editor-style tabs.
+const sidePane = byId("side-pane", "aside");
+byId("pane-body", "div").append(detailsPanel, byId("source-panel", "section"), testPlanPanel);
+const paneTabs = [...sidePane.querySelectorAll<HTMLButtonElement>("[data-panel]")];
+for (const tab of paneTabs) tab.onclick = () => setPanel(tab.dataset.panel as Panel);
+byId("pane-close", "button").onclick = () => setPanel(null);
 function setPanel(panel: Panel | null) {
   openPanel = panel;
+  sidePane.hidden = panel === null;
+  byId("scene", "main").classList.toggle("pane-open", panel !== null);
+  for (const tab of paneTabs) {
+    const name = tab.dataset.panel;
+    tab.setAttribute("aria-selected", String(name === panel));
+    if (name === "plan") tab.hidden = !testPlan;
+  }
   detailsPanel.hidden = panel !== "details";
   sourceUI["source-panel"].hidden = panel !== "source";
   testPlanPanel.hidden = panel !== "plan";
@@ -1667,6 +1719,7 @@ function renderGraphMode() {
   byId("browse-insights", "button").hidden = viewingCode;
   crateFilters.hidden = viewingCode;
   toggleFilters.hidden = viewingCode;
+  if (viewingCode) changeBack.hidden = true;
   browseDetails.hidden = viewingCode;
   browseSource.hidden = viewingCode;
   browseTestPlan.hidden = viewingCode || !testPlan;
@@ -1678,13 +1731,9 @@ function renderGraphMode() {
 }
 document.addEventListener("keydown", (event) => {
   if (byId("insights", "dialog")?.open) return;
-  const zoomedIn = elements["structure-view"].value === "changes" && (changeFile.value || changeCrate.value);
-  if (event.key === "Escape" && !openPanel && !codeGraph && zoomedIn) {
+  if (event.key === "Escape" && !openPanel && !codeGraph && zoomedIntoChange()) {
     event.preventDefault();
-    if (changeFile.value) changeFile.value = "";
-    else changeCrate.value = "";
-    hoveredStar = null;
-    fitChangeView();
+    zoomOutOfChange();
     return;
   }
   if (event.key !== "Escape" || (!openPanel && !codeGraph)) return;
@@ -1699,7 +1748,7 @@ const sourceUI = {
   "source-panel": byId("source-panel", "section"),
   "source-title": byId("source-title", "h2"),
   "source-status": byId("source-status", "p"),
-  "source-controls": byId("source-controls", "div"),
+  "source-controls": byId("source-controls", "nav"),
   "file-query": byId("file-query", "input"),
   "source-file": byId("source-file", "select"),
   "source-symbol": byId("source-symbol", "select"),
@@ -2153,6 +2202,7 @@ function openSource(index: number | null) {
   symbolLinks.replaceChildren();
   if (index === null) return;
   sourceUI["source-title"].textContent = nodes[index].name + " のソースコード";
+  byId("crumb-crate", "span").textContent = nodes[index].name;
   const files = sourcePayload[index];
   if (!files) {
     sourceUI["source-status"].textContent = "収録されたRustファイルはありません。";
@@ -2183,7 +2233,10 @@ function renderFile() {
   const path = sourceUI["source-file"].value;
   const viewer = sourceUI["source-lines"];
   const symbols = sourceUI["source-symbol"];
-  symbols.replaceChildren(new Option("宣言を選択…", ""));
+  symbols.replaceChildren(new Option("宣言…", ""));
+  // The editor tab names the open file.
+  const tab = document.querySelector<HTMLButtonElement>('#side-pane [data-panel="source"]');
+  if (tab) tab.textContent = path ? path.split("/").pop()! : "ソースコード";
   viewer.replaceChildren();
   viewer.hidden = !path;
   codeOpen.disabled = !path;
@@ -2464,6 +2517,8 @@ function draw() {
   const changeScope = changeView ? currentChangeScope() : null;
   changeFileLabel.hidden = !changeView || !workspaceFileGraph.changed.size;
   crateFilters.classList.toggle("reviewing", changeView);
+  changeBack.hidden = !zoomedIntoChange();
+  changeBack.textContent = changeFile.value && changeCrate.value ? "← クレートに戻る" : "← 全体に戻る";
   changeCrateLabel.hidden = changeFileLabel.hidden || changeCrate.options.length < 3;
   changeEdgeLabel.hidden = !changeView || !dependency_changes;
   mapHelp.hidden = changeView;
