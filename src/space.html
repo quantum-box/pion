@@ -318,11 +318,13 @@ aside button, #code-relations button { padding: 4px 8px; text-align: left; overf
 .wb-problems { position: fixed; z-index: 20; left: var(--editor-left); right: 0; bottom: var(--status); height: var(--panel); display: flex; flex-direction: column; min-height: 0; background: #0c111b; border-top: 1px solid var(--border); }
 :root.no-panel .wb-problems { display: none; }
 .wb-problems-head { display: flex; text-transform: none; align-items: center; gap: 12px; padding: 6px 12px; border-bottom: 1px solid var(--border); }
+.wb-problems-head h2 { flex: none; margin: 0; padding-bottom: 2px; white-space: nowrap; color: #edf3fc; border-bottom: 1px solid #6ea8fe; }
 #wb-filters { display: flex; flex-wrap: wrap; gap: 6px; }
 .wb-chip { padding: 1px 10px; font-size: .75rem; border: 1px solid var(--border); border-radius: 12px; color: var(--muted); }
 .wb-chip[aria-pressed=true] { color: #edf3fc; background: var(--surface); }
 #wb-problems { overflow: auto; }
-.wb-problem { display: grid; grid-template-columns: 10px 190px minmax(0, 1fr) auto; gap: 10px; align-items: baseline; width: 100%; padding: 4px 12px; font-size: .82rem; }
+.wb-problem { display: grid; grid-template-columns: 10px 150px minmax(0, 1fr) auto; gap: 10px; align-items: baseline; width: 100%; padding: 4px 12px; font-size: .82rem; }
+.wb-kind { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wb-dot { width: 8px; height: 8px; border-radius: 50%; }
 .wb-dot.wb-danger { background: #ff8a8a; }
 .wb-dot.wb-warning { background: #f1b45f; }
