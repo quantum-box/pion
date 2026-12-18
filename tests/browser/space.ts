@@ -196,6 +196,8 @@
     const structure = visible("#structure-view", HTMLSelectElement);
     structure.value = "changes";
     structure.dispatchEvent(new Event("change", { bubbles: true }));
+    require(!document.querySelector<HTMLDetailsElement>("#scene-notes")?.open, "Notes should start closed");
+    visible("#scene-notes summary").click();
     require(visible("#change-summary").innerText.includes("変更"), "Missing change summary");
     require(!visible("#structure-view").closest(".reviewing")?.querySelector(".general:not([hidden])")?.checkVisibility(),
       "Review shows unrelated filters");

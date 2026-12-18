@@ -1616,6 +1616,7 @@ function showTooltip(event: PointerEvent) {
     (below + tooltip.offsetHeight < rect.height ? below : Math.max(8, y - tooltip.offsetHeight - 12)) + "px";
 }
 const crateFilters = byId("crate-filters", "div");
+const toggleFilters = byId("toggle-filters", "button");
 const browseDetails = byId("browse-details", "button");
 const browseSource = byId("browse-source", "button");
 const detailsPanel = byId("details-panel", "aside");
@@ -1639,6 +1640,7 @@ function renderGraphMode() {
   const viewingCode = codeGraph !== null;
   byId("browse-insights", "button").hidden = viewingCode;
   crateFilters.hidden = viewingCode;
+  toggleFilters.hidden = viewingCode;
   browseDetails.hidden = viewingCode;
   browseSource.hidden = viewingCode;
   browseTestPlan.hidden = viewingCode || !testPlan;
@@ -1736,6 +1738,12 @@ function codeLine(text: string, start: number, end: number, runs: ReturnType<typ
   }
   return line;
 }
+for (const close of document.querySelectorAll<HTMLButtonElement>(".panel-close")) close.onclick = () => setPanel(null);
+toggleFilters.onclick = () => {
+  const open = crateFilters.classList.toggle("collapsed") === false;
+  toggleFilters.textContent = open ? "設定を畳む" : "設定を開く";
+  toggleFilters.setAttribute("aria-expanded", String(open));
+};
 browseDetails.onclick = () => setPanel(openPanel === "details" ? null : "details");
 browseSource.onclick = () => {
   if (openPanel === "source") {
