@@ -397,6 +397,13 @@ cargo pion space
 Open `target/pion/space.html` in a browser. The standalone page shows Cargo
 dependencies, transitive impact and shortest paths. Drill into a crate to
 browse its Rust files and view declarations and references in 3D.
+The tabs along the top switch between the quality findings, the map and
+the design review.
+
+Some viewers refuse to open a large page from disk. Add `--serve` to
+serve the page at `http://127.0.0.1:8765` after writing it, or give
+another local address, such as `--serve 127.0.0.1:9000`. Stop it with
+Ctrl-C. Only the page itself is served.
 
 Pass a saved plan from the same workspace to open the test plan panel:
 

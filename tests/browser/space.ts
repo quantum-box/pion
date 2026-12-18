@@ -27,6 +27,12 @@
     require(visible("#wb-status").innerText.includes("ファイルを判定"), "Missing thresholds");
     visible("#activity [data-mode=structure]").click();
     require(document.querySelector("#workbench[hidden]"), "Quality view still covers the map");
+    require(document.querySelector("#activity [data-mode=structure][aria-selected=true]"), "Map tab not selected");
+    visible("#activity [data-mode=review]").click();
+    require(document.querySelector("#activity [data-mode=review][aria-selected=true]") &&
+      !document.querySelector("#insights:modal"), "Review is not a tab");
+    visible("#activity [data-mode=structure]").click();
+    require(!document.querySelector("#insights[open]"), "Review still open on the map tab");
     visible("#browse-insights").click();
     const modal = visible("#insights[open]").getBoundingClientRect();
     require(modal.width > 0 &&

@@ -1,8 +1,27 @@
 // An editor-shaped view of the quality findings: crates and files on the
 // left, the chosen file with per-function figures in the middle, and the
 // findings as a problem list below. The 3D map stays one click away.
+// Every view sits behind one tab strip, as editor tabs do. The design review
+// keeps its dialog element but opens in place, below the strip. The page
+// scripts run as one, so state lives in the DOM rather than in globals that
+// map.ts would reach before they are declared.
+type ViewTab = "quality" | "structure" | "review";
+function selectView(view: ViewTab) {
+  const strip = byId("activity", "nav");
+  strip.dataset.view = view;
+  byId("workbench", "div").hidden = view !== "quality";
+  const review = byId("insights", "dialog");
+  if (view === "review") {
+    if (!review.open) review.show();
+  } else if (review.open) review.close();
+  for (const tab of strip.querySelectorAll<HTMLButtonElement>("button[data-mode]")) {
+    const selected = tab.dataset.mode === view;
+    tab.setAttribute("aria-selected", String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+  }
+}
+
 function pionWorkbench() {
-  const root = byId("workbench", "div");
   const activity = [...document.querySelectorAll<HTMLButtonElement>("#activity button[data-mode]")];
   const tree = byId("wb-tree", "div");
   const tab = byId("wb-tab", "div");
@@ -12,12 +31,15 @@ function pionWorkbench() {
   const problems = byId("wb-problems", "div");
   const status = byId("wb-status", "footer");
 
-  type Mode = "quality" | "structure";
-  function setMode(mode: Mode) {
-    root.hidden = mode !== "quality";
-    for (const button of activity) button.setAttribute("aria-pressed", String(button.dataset.mode === mode));
+  const setMode = selectView;
+  // The design review tab opens through pionInsights, which picks its first view.
+  for (const button of activity) {
+    if (button.dataset.mode !== "review") button.onclick = () => selectView(button.dataset.mode as ViewTab);
   }
-  for (const button of activity) button.onclick = () => setMode(button.dataset.mode as Mode);
+  // Leaving the review for the source or the map lands on the map's tab.
+  byId("insights", "dialog").addEventListener("close", () => {
+    if (byId("activity", "nav").dataset.view === "review") selectView("structure");
+  });
 
   const findings = insights?.quality.findings;
   if (!insights || !findings) {
