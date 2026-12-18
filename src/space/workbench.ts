@@ -1,53 +1,54 @@
-// An editor-shaped view of the quality findings: crates and files on the
-// left, the chosen file with per-function figures in the middle, and the
-// findings as a problem list below. The 3D map stays one click away.
-// Every view sits behind one tab strip, as editor tabs do. The design review
-// keeps its dialog element but opens in place, below the strip. The page
-// scripts run as one, so state lives in the DOM rather than in globals that
-// map.ts would reach before they are declared.
-type ViewTab = "quality" | "structure" | "review";
-function selectView(view: ViewTab) {
-  const strip = byId("activity", "nav");
+// An editor-shaped view of the quality findings, laid out as an editor window:
+// an activity bar and the crates on the left, editor tabs on top, the
+// findings as a problem panel below and a status bar at the foot. The 3D map
+// and the design review are editor tabs beside the files, so every view fills
+// the same editor area. The page scripts run as one, so state lives in the DOM
+// rather than in globals that map.ts would reach before they are declared.
+type ViewTab = "structure" | "review" | "file";
+function selectView(view: ViewTab, path?: string) {
+  const strip = byId("tabs", "div");
   strip.dataset.view = view;
-  byId("workbench", "div").hidden = view !== "quality";
+  const editor = document.querySelector<HTMLElement>(".wb-editor");
+  if (editor) editor.hidden = view !== "file";
   const review = byId("insights", "dialog");
   if (view === "review") {
     if (!review.open) review.show();
   } else if (review.open) review.close();
-  for (const tab of strip.querySelectorAll<HTMLButtonElement>("button[data-mode]")) {
-    const selected = tab.dataset.mode === view;
+  for (const tab of strip.querySelectorAll<HTMLElement>("[role=tab]")) {
+    const selected = tab.dataset.mode === view && (view !== "file" || tab.dataset.path === path);
     tab.setAttribute("aria-selected", String(selected));
     tab.tabIndex = selected ? 0 : -1;
+    if (selected) tab.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
 }
 
 function pionWorkbench() {
-  const activity = [...document.querySelectorAll<HTMLButtonElement>("#activity button[data-mode]")];
+  const strip = byId("tabs", "div");
   const tree = byId("wb-tree", "div");
-  const tab = byId("wb-tab", "div");
+  const crumbs = byId("wb-crumbs", "nav");
   const summary = byId("wb-summary", "div");
   const code = byId("wb-code", "div");
   const filters = byId("wb-filters", "div");
   const problems = byId("wb-problems", "div");
   const status = byId("wb-status", "footer");
 
-  const setMode = selectView;
   // The design review tab opens through pionInsights, which picks its first view.
-  for (const button of activity) {
-    if (button.dataset.mode !== "review") button.onclick = () => selectView(button.dataset.mode as ViewTab);
-  }
+  const structure = required(strip.querySelector<HTMLElement>("[data-mode=structure]"), "structure tab");
+  structure.onclick = () => selectView("structure");
   // Leaving the review for the source or the map lands on the map's tab.
   byId("insights", "dialog").addEventListener("close", () => {
-    if (byId("activity", "nav").dataset.view === "review") selectView("structure");
+    if (strip.dataset.view === "review") selectView("structure");
   });
 
   const findings = insights?.quality.findings;
   if (!insights || !findings) {
-    setMode("structure");
-    const quality = activity.find((button) => button.dataset.mode === "quality");
-    if (quality) quality.title = "品質の判定には SCIP 索引で作った最新のレポートが必要です";
+    // Without findings there is nothing for the explorer or the panel to show.
+    document.documentElement.classList.add("no-quality");
+    selectView("structure");
     return;
   }
+  byId("workbench", "div").hidden = false;
+  panelToggles();
   const { quality, symbols, history } = insights;
   const { profiles } = quality.design;
   const modules = quality.design.modules.filter((m) => !isTestPath(m.path));
@@ -138,6 +139,7 @@ function pionWorkbench() {
     const found = byPath.get(m.path);
     if (found) row.append(badge(found.length, kinds[found[0].kind].level));
     row.onclick = () => show(m.path);
+    row.ondblclick = () => show(m.path, true);
     return row;
   }
   function renderTree() {
@@ -193,15 +195,73 @@ function pionWorkbench() {
     if (!profile.tests) line.classList.add("wb-untested");
     return line;
   }
-  function show(path: string) {
+  // Files open in one preview tab, as in an editor, until kept by a double click.
+  function fileTab(path: string, keep: boolean) {
+    let tab = [...strip.querySelectorAll<HTMLElement>("[data-mode=file]")].find((t) => t.dataset.path === path);
+    if (!tab) {
+      const opened = element("div", undefined, "tab-preview");
+      opened.setAttribute("role", "tab");
+      opened.dataset.mode = "file";
+      opened.dataset.path = opened.title = path;
+      const close = element("span", "×", "tab-close");
+      close.setAttribute("role", "button");
+      close.setAttribute("aria-label", "閉じる");
+      close.onclick = (event) => {
+        event.stopPropagation();
+        closeTab(opened);
+      };
+      opened.append(element("span", "RS", "tab-icon"), element("span", path.split("/").pop(), "tab-name"), close);
+      opened.onclick = () => show(path);
+      opened.ondblclick = () => opened.classList.remove("tab-preview");
+      opened.onauxclick = (event) => {
+        if (event.button === 1) closeTab(opened);
+      };
+      opened.onkeydown = (event) => {
+        if (event.key === "Enter" || event.key === " ") show(path);
+      };
+      const preview = strip.querySelector(".tab-preview");
+      if (preview) preview.replaceWith(opened);
+      else strip.append(opened);
+      tab = opened;
+    }
+    if (keep) tab.classList.remove("tab-preview");
+  }
+  function closeTab(tab: HTMLElement) {
+    const selected = tab.getAttribute("aria-selected") === "true";
+    const next = (tab.nextElementSibling ?? tab.previousElementSibling) as HTMLElement | null;
+    tab.remove();
+    if (selected) (next ?? structure).click();
+  }
+  function panelToggles() {
+    const root = document.documentElement;
+    const toggles = { b: byId("toggle-explorer", "button"), j: byId("toggle-problems", "button") };
+    const flip = (button: HTMLButtonElement, hidden: string) => () =>
+      button.setAttribute("aria-pressed", String(!root.classList.toggle(hidden)));
+    toggles.b.onclick = flip(toggles.b, "no-side");
+    toggles.j.onclick = flip(toggles.j, "no-panel");
+    addEventListener("keydown", (event) => {
+      const button = toggles[event.key.toLowerCase() as keyof typeof toggles];
+      if (!button || !(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      button.click();
+    });
+  }
+  function show(path: string, keep = false) {
     const m = moduleByPath.get(path);
     if (!m) return;
     current = path;
+    fileTab(path, keep);
+    selectView("file", path);
     open.add(m.package);
     renderTree();
     for (const row of problems.querySelectorAll<HTMLElement>("[data-path]"))
       row.setAttribute("aria-current", String(row.dataset.path === path));
-    tab.textContent = path;
+    crumbs.replaceChildren();
+    for (const [index, part] of path.split("/").entries()) {
+      if (index) crumbs.append(element("span", "›", "wb-crumb-sep"));
+      crumbs.append(element("span", part));
+    }
+    crumbs.dataset.path = path;
     summary.replaceChildren();
     for (const item of byPath.get(path) ?? []) {
       const kind = kinds[item.kind];
@@ -290,21 +350,24 @@ function pionWorkbench() {
       row.append(detail);
       if (edited.has(item.path)) row.append(badge("変更", "edited"));
       row.onclick = () => show(item.path);
+      row.ondblclick = () => show(item.path, true);
       problems.append(row);
     }
     if (!problems.childElementCount) problems.append(element("p", "該当するファイルはありません。", "wb-next"));
   }
 
   const t = findings.thresholds;
-  status.textContent = [
-    number(findings.files) + " ファイルを判定（テスト " + number(findings.tests) + " ファイルを除く）",
-    findings.history ? span + "の変更回数を使用" : "変更回数は未計測（--history で指定）",
-    "基準：上位5% · 分岐 " + t.complexity + " 以上 · 変更 " + t.changes + " 回以上 · 影響 " + t.impact + " ファイル以上 · 依存元 " + t.incoming + " 以上",
-  ].join("　｜　");
+  status.replaceChildren(
+    ...[
+      "⚠ " + number(findings.items.length),
+      number(findings.files) + " ファイルを判定（テスト " + number(findings.tests) + " ファイルを除く）",
+      findings.history ? span + "の変更回数を使用" : "変更回数は未計測（--history で指定）",
+      "基準：上位5% · 分岐 " + t.complexity + " 以上 · 変更 " + t.changes + " 回以上 · 影響 " + t.impact + " ファイル以上 · 依存元 " + t.incoming + " 以上",
+    ].map((text) => element("span", text))
+  );
   renderProblems();
   const first = findings.items[0]?.path ?? [...modules].sort((a, b) => b.complexity - a.complexity)[0]?.path;
-  // Lay the view out before scrolling the source to its busiest function.
-  setMode("quality");
   renderTree();
   if (first) show(first);
+  else selectView("structure");
 }
