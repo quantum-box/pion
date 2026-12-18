@@ -8,7 +8,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::thread;
 
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8Path;
 
 /// Answers requests for `page` until the process is stopped.
 pub(super) fn serve(listener: &TcpListener, page: &Utf8Path) -> io::Result<()> {
@@ -23,29 +23,62 @@ pub(super) fn serve(listener: &TcpListener, page: &Utf8Path) -> io::Result<()> {
     Ok(())
 }
 
-fn respond(mut stream: TcpStream, page: &Utf8PathBuf) -> io::Result<()> {
+/// What a request asks for, once its line is read.
+enum Route {
+    Page { body: bool },
+    NotFound,
+    NotAllowed,
+}
+
+fn respond(mut stream: TcpStream, page: &Utf8Path) -> io::Result<()> {
+    let request = read_request_line(&stream)?;
+    match route(&request, page.file_name().unwrap_or("")) {
+        Route::Page { body } => send_page(&mut stream, page, body),
+        Route::NotFound => reply(&mut stream, "404 Not Found", ""),
+        Route::NotAllowed => reply(
+            &mut stream,
+            "405 Method Not Allowed",
+            "Allow: GET, HEAD\r\n",
+        ),
+    }
+}
+
+/// Reads the request line, then drains the headers so the client sees a
+/// complete exchange.
+fn read_request_line(stream: &TcpStream) -> io::Result<String> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut request = String::new();
     reader.read_line(&mut request)?;
-    // Drain the headers so the client sees a complete exchange.
     let mut header = String::new();
     while reader.read_line(&mut header)? > 2 {
         header.clear();
     }
+    Ok(request)
+}
+
+/// `/` and `/<name>` are the page; any query or fragment is ignored.
+fn route(request: &str, name: &str) -> Route {
     let mut parts = request.split_whitespace();
-    let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-    let path = target.split(['?', '#']).next().unwrap_or("");
-    let name = page.file_name().unwrap_or("");
-    if method != "GET" && method != "HEAD" {
-        return reply(
-            &mut stream,
-            "405 Method Not Allowed",
-            "Allow: GET, HEAD\r\n",
-        );
+    let method = parts.next().unwrap_or("");
+    let path = parts
+        .next()
+        .unwrap_or("")
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("");
+    let body = match method {
+        "GET" => true,
+        "HEAD" => false,
+        _ => return Route::NotAllowed,
+    };
+    if path == "/" || path.strip_prefix('/') == Some(name) {
+        Route::Page { body }
+    } else {
+        Route::NotFound
     }
-    if path != "/" && path.strip_prefix('/') != Some(name) {
-        return reply(&mut stream, "404 Not Found", "");
-    }
+}
+
+fn send_page(stream: &mut TcpStream, page: &Utf8Path, body: bool) -> io::Result<()> {
     let mut file = File::open(page)?;
     let length = file.metadata()?.len();
     write!(
@@ -53,8 +86,8 @@ fn respond(mut stream: TcpStream, page: &Utf8PathBuf) -> io::Result<()> {
         "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
          Content-Length: {length}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
     )?;
-    if method == "GET" {
-        io::copy(&mut file, &mut stream)?;
+    if body {
+        io::copy(&mut file, stream)?;
     }
     stream.flush()
 }
@@ -70,6 +103,7 @@ fn reply(stream: &mut TcpStream, status: &str, headers: &str) -> io::Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use camino::Utf8PathBuf;
     use std::io::Read;
 
     fn get(address: std::net::SocketAddr, request: &str) -> String {
