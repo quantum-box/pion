@@ -142,8 +142,8 @@ interface Gesture {
   start: PointerFrame;
   previous: PointerFrame;
   moved: boolean;
-  /** A right or middle button drag moves the view instead of turning it. */
-  pan: boolean;
+  /** A right or middle button drag turns the view instead of moving it. */
+  turn: boolean;
 }
 
 let selected: number | null = null;
@@ -1216,8 +1216,8 @@ function fitChangeView() {
   camera.panX = camera.panY = 0;
   if (currentChangeScope().space) {
     // The controls cover the top right, so start a little lower.
-    camera.zoom = DEFAULT_ZOOM;
-    camera.panY = canvas.clientHeight * 0.08;
+    // Looking down at an angle shows the layers as height from the start.
+    Object.assign(camera, { yaw: 15, pitch: 34, zoom: DEFAULT_ZOOM, panY: canvas.clientHeight * 0.08 });
     draw();
     return;
   }
@@ -2669,12 +2669,12 @@ canvas.addEventListener(
     const rect = canvas.getBoundingClientRect();
     if (event.ctrlKey || event.metaKey) {
       zoomBy(Math.exp(-event.deltaY * units * 0.004), { x: event.clientX - rect.left, y: event.clientY - rect.top });
-    } else if (event.shiftKey || codeGraph) {
-      orbit(event.deltaX * units * 0.35, -event.deltaY * units * 0.35);
-    } else {
-      // Scrolling, or a two-finger swipe on a trackpad, moves the view.
+    } else if (event.shiftKey && !codeGraph) {
       camera.panX -= event.deltaX * units;
       camera.panY -= event.deltaY * units;
+    } else {
+      // Scrolling, or a two-finger swipe on a trackpad, turns the view.
+      orbit(-event.deltaX * units * 0.2, -event.deltaY * units * 0.2);
     }
     draw();
   },
@@ -2696,7 +2696,7 @@ canvas.onpointerdown = (event) => {
   pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
   if (!gesture) {
     const frame = pointerFrame();
-    gesture = { start: frame, previous: frame, moved: false, pan: event.button !== 0 };
+    gesture = { start: frame, previous: frame, moved: false, turn: event.button !== 0 };
   } else {
     gesture.previous = pointerFrame();
     gesture.moved = true;
@@ -2715,11 +2715,13 @@ canvas.onpointermove = (event) => {
   const { previous } = gesture;
   const dx = frame.x - previous.x;
   const dy = frame.y - previous.y;
-  if ((event.shiftKey || gesture.pan) && !codeGraph) {
+  // Grabbing moves the view; two fingers, a right drag or a drag in a
+  // file's own graph turns it.
+  if (codeGraph || gesture.turn || pointers.size > 1 || event.shiftKey) {
+    orbit(dx * 0.55, dy * 0.38);
+  } else {
     camera.panX += dx;
     camera.panY += dy;
-  } else {
-    orbit(dx * 0.55, dy * 0.38);
   }
   if (previous.distance > 5 && frame.distance > 5) zoomBy(frame.distance / previous.distance);
   gesture.previous = frame;
@@ -2731,7 +2733,7 @@ function finishPointer(event: PointerEvent, selectPoint: boolean) {
     gesture.previous = pointerFrame();
     return;
   }
-  if (gesture && !gesture.moved && !gesture.pan && selectPoint) {
+  if (gesture && !gesture.moved && !gesture.turn && selectPoint) {
     const rect = canvas.getBoundingClientRect();
     const x = event.clientX - rect.left;
     const y = event.clientY - rect.top;
