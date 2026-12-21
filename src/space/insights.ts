@@ -9,9 +9,6 @@ function pionInsights() {
   const tabs = [...dialog.querySelectorAll<HTMLButtonElement>("button[data-view]")];
   const scroller = required(list.parentElement, "review list container");
   const changedPaths = new Set(changed_rust_paths);
-  const fileIds = new Map(
-    semanticFiles.map(([crate, path], id) => [nodes[crate].path.replace(/Cargo[.]toml$/, "") + path, id])
-  );
   interface BackState {
     view: ViewName;
     current?: ReviewItems[ViewName];
@@ -215,6 +212,13 @@ function pionInsights() {
           "は対象外です。"
         : "履歴の分析は --history を指定した場合だけ実行します。",
     },
+  };
+  sourceMetrics.onclick = () => {
+    const module = currentModule();
+    if (!module) return;
+    changed.checked = false;
+    activate("modules", module);
+    open();
   };
   sourceUI["source-lines"].addEventListener("click", (event) => {
     if (!(event.target instanceof Element)) return;

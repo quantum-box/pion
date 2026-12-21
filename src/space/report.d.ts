@@ -3,6 +3,8 @@
 interface SpacePayloads {
   workspace: WorkspaceData;
   "source-snapshot": SourceSnapshot;
+  /** Highlighted runs per file, as `<letter><gap>,<length>` in base 36 UTF-16 units. */
+  "source-highlights": SourceSnapshot;
   "pion-references": ReferenceData;
   "pion-test-plan": PlanReview | null;
 }
@@ -33,6 +35,7 @@ interface PlanReview {
     package: string;
     all: boolean;
     tests: string[];
+    integration?: string[];
     test_paths: Partial<Record<string, string[]>>;
     reasons: string[];
     features: string[];
@@ -41,6 +44,17 @@ interface PlanReview {
   scenario_diagnostics: { issue: string; scenarios: string[] }[];
   checks: { id: string; selected: boolean; invariant: string | null; inputs: CheckInput[]; reasons: string[] }[];
   uncovered: string[];
+  documentation?: string[];
+  scopes?: Record<string, Record<string, {
+    kind: "import" | "module" | "impl";
+    definitions: string[];
+  }>>;
+  trace?: {
+    baseline_tests: number;
+    matched_probes: number;
+    excluded_probes: number;
+    stale_files: string[];
+  };
   whole_crates: number;
   narrowed_tests: number;
   traced_in_whole_crates: number;
@@ -213,6 +227,16 @@ interface Quality {
   checks: CheckJob[];
   trace: TraceReport | null;
   timeline: Period[];
+  /** Absent in reports written before the quality view. */
+  findings?: Findings;
+}
+type FindingKind = "changed_and_complex" | "unguarded" | "cascading" | "scattered";
+interface Findings {
+  files: number;
+  tests: number;
+  history: boolean;
+  thresholds: { complexity: number; changes: number; impact: number; incoming: number };
+  items: { kind: FindingKind; path: string; score: number }[];
 }
 
 interface DesignModule {
@@ -229,6 +253,7 @@ interface DesignModule {
   truncated: boolean;
   exposed: number;
   foreign_fields: number;
+  complexity: number;
   untested: number;
 }
 interface ResourceAccess {
