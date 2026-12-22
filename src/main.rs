@@ -35,6 +35,8 @@ mod relocation;
 mod reuse;
 mod review;
 mod selection;
+mod self_update;
+mod serve;
 use selection::{Level, Selected, Selecting, two_revisions};
 mod similarity;
 mod source;
@@ -74,6 +76,8 @@ enum Action {
     Audit(AuditArgs),
     /// Print what would run if given lines changed, one JSON object per line
     Impact(ImpactArgs),
+    /// Replace this cargo-pion with the latest build from GitHub
+    SelfUpdate(self_update::Args),
 }
 
 #[derive(Subcommand)]
@@ -267,6 +271,7 @@ fn main() -> ExitCode {
         Action::Review(action) => action.run(),
         Action::Audit(args) => audit_plan(&args),
         Action::Impact(args) => impact(&args),
+        Action::SelfUpdate(args) => self_update::run(&args),
     };
     match result {
         Ok(code) => code,
@@ -304,6 +309,15 @@ fn write_space(args: &space::Args) -> Result<ExitCode, Failure> {
     let plan = args.plan.as_deref().map(read_saved_plan).transpose()?;
     space::write(args, plan.as_ref())?;
     say!("{}", args.output);
+    if let Some(address) = args.serve {
+        let listener = serve::bind(address)?;
+        let bound = listener.local_addr()?;
+        if address.port() != 0 && bound.port() != address.port() {
+            say!("{address} is in use");
+        }
+        say!("serving http://{bound} (Ctrl-C to stop)");
+        serve::serve(&listener, &args.output)?;
+    }
     Ok(ExitCode::SUCCESS)
 }
 
