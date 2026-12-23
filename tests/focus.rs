@@ -22,7 +22,9 @@ fn documentation_is_explicit_and_cannot_hide_a_build_input() {
     repo.write("docs/guide.md", "first");
     repo.commit();
     repo.write("docs/guide.md", "next");
-    assert_eq!(plan(&repo)["crates"]["sample"]["selection"], "all");
+    // Nothing reads it, and only the workspace's own directory makes it the
+    // root package's: it selects nothing without a declaration.
+    assert_eq!(plan(&repo)["documentation"], json!(["docs/guide.md"]));
     repo.write(
         "src/lib.rs",
         r#"macro_rules! json { ($value:expr) => { $value } }

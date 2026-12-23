@@ -9,7 +9,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::change::RepoPath;
-use crate::records::Records;
+use crate::records::{CrateRecords, Records};
 use crate::reference_syntax::{ReferenceKind, ReferenceSyntax};
 use crate::scip::{Document, Index, Occurrence, Position, Range};
 use crate::workspace::{PackageName, WorkspaceGraph};
@@ -134,6 +134,10 @@ fn bracket_group(text: &str) -> Option<(&str, &str)> {
 pub struct TestName(String);
 
 impl TestName {
+    pub fn new(name: String) -> Self {
+        Self(name)
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -207,6 +211,11 @@ pub struct ReferenceGraph {
     callables: BTreeMap<String, BTreeSet<SymbolId>>,
     /// Crates the graph knows it is missing records for.
     unrecorded: BTreeSet<PackageName>,
+    /// File -> the package whose binaries and tests alone define things in
+    /// it, or `None` once a library or a second package uses it. Only
+    /// compiler records tell these apart.
+    targets: BTreeMap<RepoPath, Option<PackageName>>,
+    defined_outside_library: BTreeSet<RepoPath>,
     /// rustc's CharPos counts characters. rust-analyzer's SCIP columns count bytes.
     character_columns: bool,
 }
@@ -402,6 +411,7 @@ impl ReferenceGraph {
         }
         for record in &records.crates {
             let package = graph.package(&record.package);
+            built.record_targets(record, package.as_ref(), graph);
             let local = record
                 .crate_name()
                 .filter(|name| shared.contains(name))
@@ -505,6 +515,42 @@ impl ReferenceGraph {
                 .dedup_by(|a, b| a.range == b.range && a.symbol == b.symbol);
         }
         built
+    }
+
+    /// Notes which targets of its package a unit's files are compiled into.
+    fn record_targets(
+        &mut self,
+        record: &CrateRecords,
+        package: Option<&PackageName>,
+        graph: &WorkspaceGraph,
+    ) {
+        // A binary that shares the library's crate name counts as the
+        // library, as does a unit whose crate name is unknown. So does a
+        // build script, which shapes how the library is compiled.
+        let outside = package.filter(|&package| {
+            record.crate_name().is_some_and(|name| {
+                if name.starts_with("build_script_") {
+                    return false;
+                }
+                graph
+                    .library(package)
+                    .is_none_or(|(library, _)| library != name)
+            })
+        });
+        let mentioned = record.mentions.iter().map(|m| m.file.as_str());
+        let defined = record.definitions.iter().filter_map(|d| d.file.as_deref());
+        for file in defined.clone().chain(mentioned) {
+            if let Some(path) = graph.repo_path(file) {
+                let owner = self.targets.entry(path).or_insert_with(|| outside.cloned());
+                if owner.as_ref() != outside {
+                    *owner = None;
+                }
+            }
+        }
+        if outside.is_some() {
+            self.defined_outside_library
+                .extend(defined.filter_map(|file| graph.repo_path(file)));
+        }
     }
 
     fn add_document(
@@ -684,6 +730,13 @@ impl ReferenceGraph {
     /// inside them is unknown, so they cannot be narrowed.
     pub fn unrecorded(&self) -> &BTreeSet<PackageName> {
         &self.unrecorded
+    }
+
+    /// Whether the records place `path` only in binaries and tests of
+    /// `package`. `None` when no record mentions the file.
+    pub(crate) fn outside_library(&self, package: &PackageName, path: &RepoPath) -> Option<bool> {
+        let owner = self.targets.get(path)?;
+        Some(owner.as_ref() == Some(package) && self.defined_outside_library.contains(path))
     }
 
     /// The files the index covers.

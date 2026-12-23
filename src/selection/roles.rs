@@ -19,6 +19,8 @@ pub(crate) fn detect(
     head: Option<&Revision>,
 ) -> Result<InputRoles, Failure> {
     let mut roles = declarations(graph, changes);
+    let unclaimed = unclaimed_documents(graph, changes);
+    roles.documentation.extend(unclaimed.iter().cloned());
     if roles.documentation.is_empty() && roles.integrations.is_empty() {
         return Ok(roles);
     }
@@ -38,18 +40,112 @@ pub(crate) fn detect(
         let Ok(text) = std::fs::read_to_string(root.join(path.as_path())) else {
             return Ok(InputRoles::default());
         };
-        check_consumers(&mut roles, path, &text);
+        // A vendored crate's `include_str!("../README.md")` names its own.
+        let vendored = graph
+            .path_dependency_directories()
+            .find(|dir| path.as_path().starts_with(dir));
+        let own = |doc: &RepoPath| {
+            vendored.is_none_or(|dir| doc.as_path().starts_with(dir) || !unclaimed.contains(doc))
+        };
+        check_consumers(&mut roles, path, &text, own);
+        roles
+            .documentation
+            .retain(|doc| !unclaimed.contains(doc) || !lists_directory(&text, doc));
     }
     Ok(roles)
 }
 
-fn check_consumers(roles: &mut InputRoles, path: &RepoPath, text: &str) {
+/// Markdown in the root package's directory that is no part of its sources.
+/// Cargo assigns it to that package only because the directory is also the
+/// workspace's: no declaration is needed to leave it out, only no reader.
+fn unclaimed_documents(graph: &WorkspaceGraph, changes: &ChangeSet) -> BTreeSet<RepoPath> {
+    let unclaimed = |file: &&pion::ChangedFile| {
+        let FileKind::CrateData { package } = &file.kind else {
+            return false;
+        };
+        let Some(dir) = graph.directory_of(package) else {
+            return false;
+        };
+        let declared_input = graph.input_metadata(package).is_some_and(|(dir, config)| {
+            file.path
+                .as_path()
+                .strip_prefix(&dir)
+                .is_ok_and(|relative| !config["test-inputs"][relative.as_str()].is_null())
+        });
+        graph.is_root_directory(dir)
+            && file.path.as_path().extension() == Some("md")
+            && !declared_input
+            && !file.path.as_path().strip_prefix(dir).is_ok_and(|inside| {
+                ["src", "tests", "benches", "examples"]
+                    .iter()
+                    .any(|sources| inside.starts_with(sources))
+            })
+    };
+    changes
+        .files()
+        .iter()
+        .filter(unclaimed)
+        .map(|file| file.path.clone())
+        .collect()
+}
+
+/// Whether a source that can reach into the checkout names `doc` anywhere,
+/// however the path then gets to the read, or looks up or lists a directory
+/// holding it.
+fn lists_directory(text: &str, doc: &RepoPath) -> bool {
+    const LISTS: [&str; 4] = ["CARGO_MANIFEST_DIR", "read_dir", "WalkDir", "include_dir"];
+    const READS: [&str; 3] = ["read_to_string", "File::open", "fs::read"];
+    let lists = LISTS.iter().any(|marker| text.contains(marker));
+    if !lists && !READS.iter().any(|marker| text.contains(marker)) {
+        return false;
+    }
+    let Ok(file) = crate::source::syntax(text) else {
+        return true;
+    };
+    let mut inputs = Inputs::default();
+    inputs.visit_file(&file);
+    let name = doc.file_name();
+    let named = inputs
+        .references
+        .iter()
+        .chain(&inputs.literals)
+        .flat_map(|s| parts(s))
+        .any(|part| Some(part) == name);
+    // Directory names such as `docs` are common strings: they count only
+    // where a path is being built or read.
+    named
+        || lists
+            && doc
+                .as_path()
+                .ancestors()
+                .skip(1)
+                .filter_map(Utf8Path::file_name)
+                .any(|dir| {
+                    inputs
+                        .references
+                        .iter()
+                        .any(|s| parts(s).any(|part| part == dir))
+                })
+}
+
+fn parts(text: &str) -> impl Iterator<Item = &str> {
+    text.split(['/', '\\', '"'])
+}
+
+fn check_consumers(
+    roles: &mut InputRoles,
+    path: &RepoPath,
+    text: &str,
+    own: impl Fn(&RepoPath) -> bool,
+) {
     let source = Source {
         path,
         text,
         inputs: OnceCell::new(),
     };
-    roles.documentation.retain(|doc| !source.reads(doc));
+    roles
+        .documentation
+        .retain(|doc| !own(doc) || !source.reads(doc));
     roles.integrations.retain(|test, _| {
         if test != path && test.as_path().extension() == Some("rs") && source.shared(test) {
             roles.shared_roots.insert(test.clone());
@@ -209,6 +305,8 @@ impl Source<'_> {
 #[derive(Default)]
 struct Inputs {
     references: Vec<String>,
+    /// Every string literal that is not documentation.
+    literals: Vec<String>,
     modules: BTreeSet<String>,
 }
 
@@ -258,8 +356,19 @@ impl<'ast> Visit<'ast> for Inputs {
         }
     }
 
+    fn visit_lit_str(&mut self, literal: &'ast syn::LitStr) {
+        self.literals.push(literal.value());
+    }
+
     fn visit_attribute(&mut self, attr: &'ast syn::Attribute) {
-        if attr.path().is_ident("path") {
+        if attr.path().is_ident("doc")
+            && matches!(&attr.meta, syn::Meta::NameValue(pair) if matches!(pair.value, syn::Expr::Lit(_)))
+        {
+            return;
+        }
+        // `cfg_attr(doctest, doc = include_str!(..))` and derive helpers keep
+        // their arguments as tokens.
+        if attr.path().is_ident("path") || matches!(attr.meta, syn::Meta::List(_)) {
             self.references.push(attr.to_token_stream().to_string());
         }
         syn::visit::visit_attribute(self, attr);

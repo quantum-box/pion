@@ -73,6 +73,9 @@ pub struct WorkspaceGraph {
     /// Crate directory (relative to the repository root) -> crate.
     directories: BTreeMap<Utf8PathBuf, PackageName>,
     ids: BTreeMap<PackageName, PackageId>,
+    /// Directory of a package built from local sources that is not a member:
+    /// a path dependency or a `[patch]` target -> its name and version.
+    path_packages: BTreeMap<Utf8PathBuf, (String, String)>,
 }
 
 impl WorkspaceGraph {
@@ -117,7 +120,18 @@ impl WorkspaceGraph {
             directories.insert(root.join(path), name.clone());
             ids.insert(name, package.id().clone());
         }
+        let path_packages = graph
+            .packages()
+            .filter(|package| !package.in_workspace() && package.source().is_path())
+            .filter_map(|package| {
+                let directory = package.manifest_path().parent()?;
+                let directory = directory.strip_prefix(repository).ok()?.to_owned();
+                let version = package.version().to_string();
+                Some((directory, (package.name().to_owned(), version)))
+            })
+            .collect();
         Ok(Self {
+            path_packages,
             graph,
             root,
             directories,
@@ -187,6 +201,11 @@ impl WorkspaceGraph {
         RepoPath::parse(self.root.join(workspace_relative).as_str()).ok()
     }
 
+    /// Whether `directory`, relative to the repository, is the workspace root.
+    pub fn is_root_directory(&self, directory: &Utf8Path) -> bool {
+        directory == self.root
+    }
+
     /// The repository path of the workspace's `Cargo.lock`.
     pub fn lockfile(&self) -> Option<RepoPath> {
         self.repo_path("Cargo.lock")
@@ -212,6 +231,41 @@ impl WorkspaceGraph {
             .ancestors()
             .skip(1)
             .find_map(|dir| self.directories.get(dir))
+    }
+
+    /// The name and version of the local package outside the workspace that
+    /// `path` is part of. A workspace crate nested inside it wins. The path
+    /// itself counts, as a submodule bump changes the directory's own entry.
+    pub fn path_dependency_of(&self, path: &RepoPath) -> Option<(&str, &str)> {
+        for directory in path.as_path().ancestors() {
+            if self.directories.contains_key(directory) {
+                return None;
+            }
+            if let Some((name, version)) = self.path_packages.get(directory) {
+                return Some((name, version));
+            }
+        }
+        None
+    }
+
+    /// Whether `path` is in a local package outside the workspace.
+    pub fn path_dependency_directories(&self) -> impl Iterator<Item = &Utf8Path> {
+        self.path_packages.keys().map(Utf8PathBuf::as_path)
+    }
+
+    /// The crate name and root source file of `name`'s library target.
+    pub(crate) fn library(&self, name: &PackageName) -> Option<(String, Option<RepoPath>)> {
+        let package = self.graph.metadata(self.ids.get(name)?).ok()?;
+        package.build_targets().find_map(|target| {
+            if target.id() != guppy::graph::BuildTargetId::Library {
+                return None;
+            }
+            let root = target.path().strip_prefix(self.workspace_root()).ok();
+            Some((
+                target.name().replace('-', "_"),
+                root.and_then(|root| self.repo_path(root.as_str())),
+            ))
+        })
     }
 
     /// The workspace crates whose tests can observe a change to `changed`.

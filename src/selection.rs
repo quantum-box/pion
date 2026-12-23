@@ -1,5 +1,6 @@
 //! Load both sides of a change once for plan, run and verify. The build
 //! plan uses Cargo relationships before tests are narrowed by symbol.
+mod new_tests;
 pub(crate) mod roles;
 mod runtime;
 mod structure;
@@ -306,6 +307,16 @@ impl Inputs<'_> {
             .collect()
     }
 
+    fn input_roles(&self, changes: &ChangeSet) -> Result<pion::plan::InputRoles, Failure> {
+        let mut roles = roles::detect(self.graph, self.repo, changes, self.args.head.as_ref())?;
+        for file in changes.files() {
+            if git::file_at(self.repo, &self.args.base, &file.path)?.is_none() {
+                roles.added.insert(file.path.clone());
+            }
+        }
+        Ok(roles)
+    }
+
     fn plans(
         &self,
         changes: &ChangeSet,
@@ -322,7 +333,7 @@ impl Inputs<'_> {
             .map(|(before, after)| ManifestChange::between(&before, &after));
         let (scenarios, roots) = self.scenarios(symbols)?;
         let deployables = self.deployables()?;
-        let roles = roles::detect(self.graph, self.repo, changes, self.args.head.as_ref())?;
+        let roles = self.input_roles(changes)?;
         let mut planner = Planner::new(self.graph)
             .with_scenarios(&scenarios, &roots)
             .with_input_roles(&roles);
@@ -406,7 +417,14 @@ impl Inputs<'_> {
             let build = verify.then(|| plan.clone());
             return Ok((plan, build));
         };
-        let (lines, scopes) = self.index_changes(symbols)?;
+        let (mut lines, scopes) = self.index_changes(symbols)?;
+        let added = match self.args.scip_revision {
+            Indexed::Base => new_tests::extract(symbols, &mut lines, |path| {
+                self.versions(Some(path.clone()))
+            })?,
+            Indexed::Head => Default::default(),
+        };
+        let planner = planner.with_added_tests(added);
         let build = verify.then(|| planner.plan(changes)).transpose()?;
         let planner = match &self.args.trace {
             Some(path) => {

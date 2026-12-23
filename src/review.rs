@@ -381,6 +381,14 @@ pub(super) fn describe_scenario(reason: &ScenarioReason) -> String {
     }
 }
 
+/// Why a dependency is built only with some features, when it is.
+fn optional(features: &[String]) -> String {
+    if features.is_empty() {
+        return String::new();
+    }
+    format!(", optional: enabled by feature {}", features.join(", "))
+}
+
 pub(super) fn describe(reason: &Reason) -> String {
     match reason {
         Reason::FileChanged { path } => format!("changed: {path}"),
@@ -393,15 +401,16 @@ pub(super) fn describe(reason: &Reason) -> String {
             name,
             version,
             features,
-        } if features.is_empty() => format!("depends on: {name} {version} (Cargo.lock)"),
-        Reason::DependsOnExternal {
-            name,
-            version,
-            features,
         } => format!(
-            "depends on: {name} {version} (Cargo.lock), optional: enabled by feature {}",
-            features.join(", ")
+            "depends on: {name} {version} (Cargo.lock){}",
+            optional(features)
         ),
+        Reason::PathDependencyChanged {
+            path,
+            name,
+            features,
+        } => format!("depends on: {name} (changed: {path}){}", optional(features)),
+        Reason::TestAdded { test } => format!("added test: {test}"),
         Reason::DependsOnWorkspaceDependency { name } => {
             format!("workspace dependency changed: {name}")
         }
