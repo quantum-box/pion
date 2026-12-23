@@ -103,12 +103,14 @@ Declared Markdown documents can leave the Rust scope. So can Markdown in the
 directory of a root package, outside its `src`, `tests`, `benches` and
 `examples`, without a declaration: Cargo assigns those files to the root
 package only because it shares the workspace directory. Such a document stays
-an input when a source that uses `CARGO_MANIFEST_DIR`, `read_dir`, `WalkDir`
-or `include_dir` names one of its directories. A test that walks the whole
+an input when a source that reads or lists files names it in a string, or when a
+source using `CARGO_MANIFEST_DIR`, `read_dir`, `WalkDir` or `include_dir` names
+one of its directories in a read call or macro. A test that walks the whole
 repository without naming them is not detected.
 
 A changed file of a local package outside the workspace, a path dependency or
-a `[patch]` target, selects every crate built from that package.
+a `[patch]` target, selects every crate built from that package. A crate that
+reads such a file by path without depending on the package is not detected.
 
 With compiler references recorded at the base (`--refs-revision base`), two
 more changes stay narrow. A test added between existing items runs by name

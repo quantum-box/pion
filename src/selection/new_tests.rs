@@ -101,13 +101,17 @@ impl File {
         functions(&self.new.items, &mut Vec::new(), &mut current);
         added_tests(change)?
             .into_iter()
-            .map(|name| {
+            .map(|(name, inserted)| {
                 // A second mention could now resolve to the new function.
                 let mut matching = current.iter().filter(|(_, f)| f.sig.ident == name);
-                let (Some((modules, _)), None) = (matching.next(), matching.next()) else {
+                let (Some((modules, f)), None) = (matching.next(), matching.next()) else {
                     return None;
                 };
-                (occurrences(self.tokens.clone(), &name) == 1).then(|| (modules.clone(), name))
+                // An attribute of the next item can end up on the new test,
+                // which then no longer applies to that item.
+                (occurrences(self.tokens.clone(), &name) == 1
+                    && f.to_token_stream().to_string() == inserted)
+                    .then(|| (modules.clone(), name))
             })
             .collect()
     }
@@ -127,8 +131,9 @@ fn insertion(change: &ChangedLine) -> bool {
     change.gap_to.is_some() && change.addition_only
 }
 
-/// The names of the functions an insertion adds, when it adds only tests.
-fn added_tests(change: &ChangedLine) -> Option<Vec<String>> {
+/// The name and tokens of each function an insertion adds, when it adds
+/// only tests.
+fn added_tests(change: &ChangedLine) -> Option<Vec<(String, String)>> {
     if !insertion(change) {
         return None;
     }
@@ -139,7 +144,9 @@ fn added_tests(change: &ChangedLine) -> Option<Vec<String>> {
     file.items
         .iter()
         .map(|item| match item {
-            Item::Fn(f) if contained_test(f) => Some(f.sig.ident.to_string()),
+            Item::Fn(f) if contained_test(f) => {
+                Some((f.sig.ident.to_string(), f.to_token_stream().to_string()))
+            }
             _ => None,
         })
         .collect()

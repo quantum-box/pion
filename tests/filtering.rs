@@ -100,6 +100,9 @@ fn documents_a_source_may_read_still_select_the_root_package() {
     for source in [
         "pub const GUIDE:&str=include_str!(\"../docs/guide.md\");\n",
         "#[test]\nfn all(){std::fs::read_dir(concat!(env!(\"CARGO_MANIFEST_DIR\"),\"/docs\")).unwrap();}\n",
+        "#[cfg_attr(doctest, doc = include_str!(\"../docs/guide.md\"))]\npub struct Guide;\n",
+        "const GUIDE:&str=\"docs/guide.md\";\n#[test]\nfn read(){std::fs::read_to_string(GUIDE).unwrap();}\n",
+        "#[test]\nfn read(){let p=std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"docs/guide.md\");assert!(p.exists());}\n",
     ] {
         let repo = vendored();
         repo.write("src/lib.rs", source);
@@ -215,6 +218,39 @@ fn an_insertion_that_can_change_other_code_still_widens() {
         let plan = plan(&repo, |repo| repo.write("app/src/main.rs", &source), &REFS);
         assert_eq!(plan["crates"]["app"]["selection"], "all", "{inserted}");
     }
+}
+
+#[test]
+fn an_inserted_test_that_takes_over_an_attribute_still_widens() {
+    let repo = application();
+    let ignored = APP.replace("    #[test]\n", "    #[ignore]\n    #[test]\n");
+    repo.write("app/src/main.rs", &ignored);
+    repo.commit();
+    // `#[ignore]` now belongs to the new test and no longer to `existing`.
+    let source = ignored.replace(
+        "    #[ignore]\n",
+        "    #[ignore]\n    #[test]\n    fn added() {}\n\n",
+    );
+    let plan = plan(&repo, |repo| repo.write("app/src/main.rs", &source), &REFS);
+    assert_eq!(plan["crates"]["app"]["selection"], "all", "{plan}");
+}
+
+#[test]
+fn a_module_of_the_build_script_reaches_library_dependents() {
+    let repo = application();
+    repo.write("app/build.rs", "mod generate;\nfn main() {}\n");
+    repo.write("app/generate.rs", "pub fn run() {}\n");
+    let record = json!({"package": "app", "mentions": [], "affects": [], "definitions": [
+        {"id": "build_script_build::generate::run", "name": "run", "callable": true,
+            "test": null, "file": "app/generate.rs", "first_line": 1, "last_line": 1}]});
+    repo.write("refs/build.json", &record.to_string());
+    commit(&repo);
+    let plan = plan(
+        &repo,
+        |repo| repo.write("app/generate.rs", "pub mod more {}\npub fn run() {}\n"),
+        &REFS,
+    );
+    assert_eq!(selected(&plan), ["app", "user"], "{plan}");
 }
 
 #[test]

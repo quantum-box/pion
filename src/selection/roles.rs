@@ -89,13 +89,14 @@ fn unclaimed_documents(graph: &WorkspaceGraph, changes: &ChangeSet) -> BTreeSet<
         .collect()
 }
 
-/// Whether a source that looks up files from its crate or lists directories
-/// names a directory holding `doc`.
+/// Whether a source that can reach into the checkout names `doc` anywhere,
+/// however the path then gets to the read, or looks up or lists a directory
+/// holding it.
 fn lists_directory(text: &str, doc: &RepoPath) -> bool {
-    if !["CARGO_MANIFEST_DIR", "read_dir", "WalkDir", "include_dir"]
-        .iter()
-        .any(|marker| text.contains(marker))
-    {
+    const LISTS: [&str; 4] = ["CARGO_MANIFEST_DIR", "read_dir", "WalkDir", "include_dir"];
+    const READS: [&str; 3] = ["read_to_string", "File::open", "fs::read"];
+    let lists = LISTS.iter().any(|marker| text.contains(marker));
+    if !lists && !READS.iter().any(|marker| text.contains(marker)) {
         return false;
     }
     let Ok(file) = crate::source::syntax(text) else {
@@ -103,16 +104,32 @@ fn lists_directory(text: &str, doc: &RepoPath) -> bool {
     };
     let mut inputs = Inputs::default();
     inputs.visit_file(&file);
-    doc.as_path()
-        .ancestors()
-        .skip(1)
-        .filter_map(Utf8Path::file_name)
-        .any(|dir| {
-            inputs
-                .references
-                .iter()
-                .any(|s| s.split(['/', '\\', '"']).any(|part| part == dir))
-        })
+    let name = doc.file_name();
+    let named = inputs
+        .references
+        .iter()
+        .chain(&inputs.literals)
+        .flat_map(|s| parts(s))
+        .any(|part| Some(part) == name);
+    // Directory names such as `docs` are common strings: they count only
+    // where a path is being built or read.
+    named
+        || lists
+            && doc
+                .as_path()
+                .ancestors()
+                .skip(1)
+                .filter_map(Utf8Path::file_name)
+                .any(|dir| {
+                    inputs
+                        .references
+                        .iter()
+                        .any(|s| parts(s).any(|part| part == dir))
+                })
+}
+
+fn parts(text: &str) -> impl Iterator<Item = &str> {
+    text.split(['/', '\\', '"'])
 }
 
 fn check_consumers(
@@ -288,6 +305,8 @@ impl Source<'_> {
 #[derive(Default)]
 struct Inputs {
     references: Vec<String>,
+    /// Every string literal that is not documentation.
+    literals: Vec<String>,
     modules: BTreeSet<String>,
 }
 
@@ -337,8 +356,19 @@ impl<'ast> Visit<'ast> for Inputs {
         }
     }
 
+    fn visit_lit_str(&mut self, literal: &'ast syn::LitStr) {
+        self.literals.push(literal.value());
+    }
+
     fn visit_attribute(&mut self, attr: &'ast syn::Attribute) {
-        if attr.path().is_ident("path") {
+        if attr.path().is_ident("doc")
+            && matches!(&attr.meta, syn::Meta::NameValue(pair) if matches!(pair.value, syn::Expr::Lit(_)))
+        {
+            return;
+        }
+        // `cfg_attr(doctest, doc = include_str!(..))` and derive helpers keep
+        // their arguments as tokens.
+        if attr.path().is_ident("path") || matches!(attr.meta, syn::Meta::List(_)) {
             self.references.push(attr.to_token_stream().to_string());
         }
         syn::visit::visit_attribute(self, attr);

@@ -525,9 +525,13 @@ impl ReferenceGraph {
         graph: &WorkspaceGraph,
     ) {
         // A binary that shares the library's crate name counts as the
-        // library, as does a unit whose crate name is unknown.
+        // library, as does a unit whose crate name is unknown. So does a
+        // build script, which shapes how the library is compiled.
         let outside = package.filter(|&package| {
             record.crate_name().is_some_and(|name| {
+                if name.starts_with("build_script_") {
+                    return false;
+                }
                 graph
                     .library(package)
                     .is_none_or(|(library, _)| library != name)
