@@ -127,9 +127,9 @@ jobs:
       - uses: ./
         id: pion
         with:
-          version: v0.2.0
+          version: v0.2.1
           rustc-nightly: nightly-2026-06-04
-      - run: test "$(cargo pion --version)" = "cargo-pion 0.2.0"
+      - run: test "$(cargo pion --version)" = "cargo-pion 0.2.1"
       - name: Record the fixture and plan a change with the installed tools
         env:
           WRAPPER: ${{ steps.pion.outputs.pion-rustc }}
@@ -165,12 +165,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: quantum-box/pion@v0.2.0
+      - uses: quantum-box/pion@v0.2.1
         id: pion
       - name: Check the installed version
         env:
           ASKED: ${{ steps.pion.outputs.version }}
         run: |
           set -euo pipefail
-          test "$ASKED" = "v0.2.0"
-          test "$(cargo pion --version)" = "cargo-pion 0.2.0"
+          test "$ASKED" = "v0.2.1"
+          test "$(cargo pion --version)" = "cargo-pion 0.2.1"
