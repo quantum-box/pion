@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::change::{ChangeSet, FileKind, RepoPath};
+use crate::change::{ChangeSet, ChangedFile, FileKind, RepoPath};
 use crate::lockfile::Lockfile;
 use crate::manifest::ManifestChange;
 use crate::workspace::{PackageName, WorkspaceError, WorkspaceGraph};
@@ -36,6 +36,19 @@ pub enum ReachReason {
     /// A file that changes how every crate builds, and the change could not
     /// be narrowed.
     WorkspaceGlobal { path: RepoPath },
+}
+
+/// A file of a local dependency reaches the binaries built from it.
+fn path_dependency_reason(file: &ChangedFile, built: &BTreeSet<String>) -> Option<ReachReason> {
+    let FileKind::PathDependency { name, .. } = &file.kind else {
+        return None;
+    };
+    built
+        .contains(name)
+        .then(|| ReachReason::PathDependencyChanged {
+            path: file.path.clone(),
+            name: name.clone(),
+        })
 }
 
 /// The answer for one crate.
@@ -117,14 +130,8 @@ impl<'a> Reach<'a> {
             for file in changes.files() {
                 let path = &file.path;
                 match &file.kind {
-                    FileKind::Outside => {}
-                    FileKind::PathDependency { name, .. } => {
-                        if names.contains(name) {
-                            reasons.insert(ReachReason::PathDependencyChanged {
-                                path: path.clone(),
-                                name: name.clone(),
-                            });
-                        }
+                    FileKind::Outside | FileKind::PathDependency { .. } => {
+                        reasons.extend(path_dependency_reason(file, &names));
                     }
                     FileKind::WorkspaceGlobal if lockfile.as_ref() == Some(path) => {
                         reasons.extend(self.lock_reasons(package, &names, path));

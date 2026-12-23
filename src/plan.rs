@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::change::{ChangeSet, FileKind, RepoPath};
+use crate::change::{ChangeSet, ChangedFile, FileKind, RepoPath};
 use crate::checks;
 use crate::git::ChangedLine;
 use crate::lockfile::LockChange;
@@ -478,9 +478,7 @@ impl<'a> Planner<'a> {
             .unwrap_or_default();
         self.check_coverage(&reached, &production, &mut origins, &mut whole);
 
-        let mut spreading = origins.clone();
-        spreading.retain(|package| !self.leaves_library_alone(package, changes));
-        for (package, dependency) in self.graph.affected_by(&spreading)? {
+        for (package, dependency) in self.dependents(&origins, changes)? {
             if let Dependency::DependsOn(origin) = dependency {
                 whole
                     .entry(package)
@@ -492,15 +490,7 @@ impl<'a> Planner<'a> {
         self.include_unrecorded(&narrowed_crates, &mut whole)?;
         // Observations can add tests but never suppress a static coverage fallback.
         self.record_tests(&reached, &mut tests, &mut whole);
-        for (package, names) in &self.added_tests {
-            let traced = tests.entry(package.clone()).or_default();
-            for test in names {
-                traced.paths.entry(test.clone()).or_default();
-                traced
-                    .reasons
-                    .insert(Reason::TestAdded { test: test.clone() });
-            }
-        }
+        self.record_added(&mut tests);
 
         let scenario_origins = if self.scenarios.is_empty() {
             BTreeMap::new()
@@ -524,6 +514,30 @@ impl<'a> Planner<'a> {
             scopes: self.scopes.clone(),
             trace: self.observed.as_ref().map(|o| o.coverage.clone()),
         })
+    }
+
+    /// What `origins` reach through Cargo dependencies. A change that stays
+    /// out of a crate's library has nothing to pass on.
+    fn dependents(
+        &self,
+        origins: &BTreeSet<PackageName>,
+        changes: &ChangeSet,
+    ) -> Result<BTreeMap<PackageName, Dependency>, WorkspaceError> {
+        let mut spreading = origins.clone();
+        spreading.retain(|package| !self.leaves_library_alone(package, changes));
+        self.graph.affected_by(&spreading)
+    }
+
+    fn record_added(&self, tests: &mut BTreeMap<PackageName, ReachedTests>) {
+        for (package, names) in &self.added_tests {
+            let traced = tests.entry(package.clone()).or_default();
+            for test in names {
+                traced.paths.entry(test.clone()).or_default();
+                traced
+                    .reasons
+                    .insert(Reason::TestAdded { test: test.clone() });
+            }
+        }
     }
 
     /// Whether every changed file of `package` is proven to be outside its
@@ -570,17 +584,11 @@ impl<'a> Planner<'a> {
             let path = &file.path;
             match &file.kind {
                 FileKind::WorkspaceGlobal => self.global_input(path, &mut affected.whole)?,
-                FileKind::Outside => affected.uncovered.push(path.clone()),
-                FileKind::PathDependency { name, version } => {
-                    self.path_input(path, name, version, &mut affected.whole)?
+                FileKind::Outside | FileKind::PathDependency { .. } => {
+                    self.foreign_input(&mut affected, file)?
                 }
                 FileKind::CrateManifest { package } => affected.whole_input(package, path),
-                FileKind::CrateData { .. }
-                    if self.roles.is_some_and(|r| r.documentation.contains(path)) =>
-                {
-                    affected.documentation.insert(path.clone());
-                }
-                FileKind::CrateData { package } => self.package_input(&mut affected, package, path),
+                FileKind::CrateData { package } => self.data_input(&mut affected, package, path),
                 FileKind::RustSource { package } => self.source_input(&mut affected, package, path),
             }
         }
@@ -604,6 +612,27 @@ impl<'a> Planner<'a> {
             }
         }
         Ok(())
+    }
+
+    /// A file of no workspace crate: of a local dependency, or of nothing.
+    fn foreign_input(
+        &self,
+        affected: &mut Affected,
+        file: &ChangedFile,
+    ) -> Result<(), WorkspaceError> {
+        if let FileKind::PathDependency { name, version } = &file.kind {
+            return self.path_input(&file.path, name, version, &mut affected.whole);
+        }
+        affected.uncovered.push(file.path.clone());
+        Ok(())
+    }
+
+    fn data_input(&self, affected: &mut Affected, package: &PackageName, path: &RepoPath) {
+        if self.roles.is_some_and(|r| r.documentation.contains(path)) {
+            affected.documentation.insert(path.clone());
+        } else {
+            self.package_input(affected, package, path);
+        }
     }
 
     /// Every crate built from the local package, with the features that

@@ -9,7 +9,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::change::RepoPath;
-use crate::records::Records;
+use crate::records::{CrateRecords, Records};
 use crate::reference_syntax::{ReferenceKind, ReferenceSyntax};
 use crate::scip::{Document, Index, Occurrence, Position, Range};
 use crate::workspace::{PackageName, WorkspaceGraph};
@@ -411,30 +411,7 @@ impl ReferenceGraph {
         }
         for record in &records.crates {
             let package = graph.package(&record.package);
-            // A binary that shares the library's crate name counts as the
-            // library, as does a unit whose crate name is unknown.
-            let outside = package.clone().filter(|package| {
-                record.crate_name().is_some_and(|name| {
-                    graph
-                        .library(package)
-                        .is_none_or(|(library, _)| library != name)
-                })
-            });
-            let mentioned = record.mentions.iter().map(|m| m.file.as_str());
-            let defined = record.definitions.iter().filter_map(|d| d.file.as_deref());
-            for file in defined.clone().chain(mentioned) {
-                if let Some(path) = graph.repo_path(file) {
-                    let owner = built.targets.entry(path).or_insert_with(|| outside.clone());
-                    if *owner != outside {
-                        *owner = None;
-                    }
-                }
-            }
-            if outside.is_some() {
-                built
-                    .defined_outside_library
-                    .extend(defined.filter_map(|file| graph.repo_path(file)));
-            }
+            built.record_targets(record, package.as_ref(), graph);
             let local = record
                 .crate_name()
                 .filter(|name| shared.contains(name))
@@ -538,6 +515,38 @@ impl ReferenceGraph {
                 .dedup_by(|a, b| a.range == b.range && a.symbol == b.symbol);
         }
         built
+    }
+
+    /// Notes which targets of its package a unit's files are compiled into.
+    fn record_targets(
+        &mut self,
+        record: &CrateRecords,
+        package: Option<&PackageName>,
+        graph: &WorkspaceGraph,
+    ) {
+        // A binary that shares the library's crate name counts as the
+        // library, as does a unit whose crate name is unknown.
+        let outside = package.filter(|&package| {
+            record.crate_name().is_some_and(|name| {
+                graph
+                    .library(package)
+                    .is_none_or(|(library, _)| library != name)
+            })
+        });
+        let mentioned = record.mentions.iter().map(|m| m.file.as_str());
+        let defined = record.definitions.iter().filter_map(|d| d.file.as_deref());
+        for file in defined.clone().chain(mentioned) {
+            if let Some(path) = graph.repo_path(file) {
+                let owner = self.targets.entry(path).or_insert_with(|| outside.cloned());
+                if owner.as_ref() != outside {
+                    *owner = None;
+                }
+            }
+        }
+        if outside.is_some() {
+            self.defined_outside_library
+                .extend(defined.filter_map(|file| graph.repo_path(file)));
+        }
     }
 
     fn add_document(

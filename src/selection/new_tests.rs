@@ -5,7 +5,8 @@
 use crate::cli::Failure;
 use pion::git::ChangedLine;
 use pion::plan::AddedTests;
-use pion::{ReferenceGraph, RepoPath, TestName};
+use pion::symbols::TestCase;
+use pion::{PackageName, ReferenceGraph, RepoPath, TestName};
 use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens;
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,78 +25,102 @@ pub(super) fn extract(
         if path.as_path().extension() != Some("rs") || !changes.iter().any(insertion) {
             continue;
         }
-        let Some((before, after)) = versions(path)? else {
+        let Some(file) = versions(path)?.and_then(|(old, new)| File::parse(&old, &new)) else {
             continue;
         };
-        let (Ok(old), Ok(new), Ok(tokens)) = (
-            crate::source::syntax(&before),
-            crate::source::syntax(&after),
-            after.parse::<TokenStream>(),
-        ) else {
-            continue;
-        };
-        let (mut existing, mut current) = (Vec::new(), Vec::new());
-        functions(&old.items, &mut Vec::new(), &mut existing);
-        functions(&new.items, &mut Vec::new(), &mut current);
-        // What the recorded tests of this file are named before the modules
-        // written in the file itself.
-        let mut prefixes = BTreeSet::new();
-        for (modules, f) in &existing {
-            // Compiler records put the test's marker on the attribute's line
-            // and its body below, so look from the first attribute on.
-            let first = f.span().start().line as u32 - 1;
-            let last = f.sig.ident.span().start().line as u32 - 1;
-            for id in (first..=last).flat_map(|line| graph.definitions_at_line(path, line)) {
-                let Some((case, name)) = graph.test(id).and_then(|c| Some((c, c.name.as_ref()?)))
-                else {
-                    continue;
-                };
-                let mut tail = modules.clone();
-                tail.push(f.sig.ident.to_string());
-                let parts: Vec<&str> = name.as_str().split("::").collect();
-                if parts.ends_with(&tail.iter().map(String::as_str).collect::<Vec<_>>()) {
-                    let prefix = parts[..parts.len() - tail.len()].join("::");
-                    prefixes.insert((case.package.clone(), prefix));
-                }
-            }
-        }
+        let prefixes = file.prefixes(graph, path);
         if prefixes.is_empty() {
             continue;
         }
         changes.retain(|change| {
-            let Some(names) = added_tests(change) else {
+            let Some(found) = file.locate(change) else {
                 return true;
             };
-            let mut found = Vec::new();
-            for name in &names {
-                // A second mention could now resolve to the new function.
-                let mut matching = current.iter().filter(|(_, f)| f.sig.ident == name);
-                let (Some((modules, _)), None) = (matching.next(), matching.next()) else {
-                    return true;
-                };
-                if occurrences(tokens.clone(), name) != 1 {
-                    return true;
-                }
-                found.push((modules, name));
-            }
-            for (modules, name) in found {
-                for (package, prefix) in &prefixes {
-                    let full = std::iter::once(prefix.as_str())
-                        .filter(|p| !p.is_empty())
-                        .chain(modules.iter().map(String::as_str))
-                        .chain([name.as_str()])
-                        .collect::<Vec<_>>()
-                        .join("::");
-                    added
-                        .entry(package.clone())
-                        .or_default()
-                        .insert(TestName::new(full));
-                }
+            for ((modules, name), (package, prefix)) in found
+                .iter()
+                .flat_map(|test| prefixes.iter().map(move |prefix| (test, prefix)))
+            {
+                let full = std::iter::once(prefix.as_str())
+                    .filter(|p| !p.is_empty())
+                    .chain(modules.iter().map(String::as_str))
+                    .chain([name.as_str()])
+                    .collect::<Vec<_>>()
+                    .join("::");
+                added
+                    .entry(package.clone())
+                    .or_default()
+                    .insert(TestName::new(full));
             }
             false
         });
     }
     Ok(added)
+}
+
+/// A changed source file at both revisions.
+struct File {
+    old: syn::File,
+    new: syn::File,
+    tokens: TokenStream,
+}
+
+impl File {
+    fn parse(before: &str, after: &str) -> Option<Self> {
+        Some(Self {
+            old: crate::source::syntax(before).ok()?,
+            new: crate::source::syntax(after).ok()?,
+            tokens: after.parse().ok()?,
+        })
+    }
+
+    /// What the recorded tests of this file are named before the modules
+    /// written in the file itself, with the package of each.
+    fn prefixes(&self, graph: &ReferenceGraph, path: &RepoPath) -> BTreeSet<(PackageName, String)> {
+        let mut existing = Vec::new();
+        functions(&self.old.items, &mut Vec::new(), &mut existing);
+        let mut prefixes = BTreeSet::new();
+        for (modules, f) in existing {
+            let mut tail: Vec<_> = modules.iter().map(String::as_str).collect();
+            let name = f.sig.ident.to_string();
+            tail.push(&name);
+            // Compiler records put the test's marker on the attribute's line
+            // and its body below, so look from the first attribute on.
+            let first = f.span().start().line as u32 - 1;
+            let last = f.sig.ident.span().start().line as u32 - 1;
+            for id in (first..=last).flat_map(|line| graph.definitions_at_line(path, line)) {
+                prefixes.extend(graph.test(id).and_then(|case| prefix(case, &tail)));
+            }
+        }
+        prefixes
+    }
+
+    /// The modules and name of each test `change` adds, when it adds only
+    /// tests whose names are written nowhere else in the file.
+    fn locate(&self, change: &ChangedLine) -> Option<Vec<(Vec<String>, String)>> {
+        let mut current = Vec::new();
+        functions(&self.new.items, &mut Vec::new(), &mut current);
+        added_tests(change)?
+            .into_iter()
+            .map(|name| {
+                // A second mention could now resolve to the new function.
+                let mut matching = current.iter().filter(|(_, f)| f.sig.ident == name);
+                let (Some((modules, _)), None) = (matching.next(), matching.next()) else {
+                    return None;
+                };
+                (occurrences(self.tokens.clone(), &name) == 1).then(|| (modules.clone(), name))
+            })
+            .collect()
+    }
+}
+
+fn prefix(case: &TestCase, tail: &[&str]) -> Option<(PackageName, String)> {
+    let parts: Vec<&str> = case.name.as_ref()?.as_str().split("::").collect();
+    parts.ends_with(tail).then(|| {
+        (
+            case.package.clone(),
+            parts[..parts.len() - tail.len()].join("::"),
+        )
+    })
 }
 
 fn insertion(change: &ChangedLine) -> bool {

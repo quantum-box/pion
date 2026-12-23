@@ -307,6 +307,16 @@ impl Inputs<'_> {
             .collect()
     }
 
+    fn input_roles(&self, changes: &ChangeSet) -> Result<pion::plan::InputRoles, Failure> {
+        let mut roles = roles::detect(self.graph, self.repo, changes, self.args.head.as_ref())?;
+        for file in changes.files() {
+            if git::file_at(self.repo, &self.args.base, &file.path)?.is_none() {
+                roles.added.insert(file.path.clone());
+            }
+        }
+        Ok(roles)
+    }
+
     fn plans(
         &self,
         changes: &ChangeSet,
@@ -323,12 +333,7 @@ impl Inputs<'_> {
             .map(|(before, after)| ManifestChange::between(&before, &after));
         let (scenarios, roots) = self.scenarios(symbols)?;
         let deployables = self.deployables()?;
-        let mut roles = roles::detect(self.graph, self.repo, changes, self.args.head.as_ref())?;
-        for file in changes.files() {
-            if git::file_at(self.repo, &self.args.base, &file.path)?.is_none() {
-                roles.added.insert(file.path.clone());
-            }
-        }
+        let roles = self.input_roles(changes)?;
         let mut planner = Planner::new(self.graph)
             .with_scenarios(&scenarios, &roots)
             .with_input_roles(&roles);
