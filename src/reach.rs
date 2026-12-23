@@ -30,6 +30,9 @@ pub enum ReachReason {
     /// The binary is built from a package whose entry in the root manifest's
     /// `[workspace.dependencies]` changed.
     WorkspaceDependencyChanged { name: String },
+    /// The binary is built from a local package outside the workspace, and a
+    /// file of it changed.
+    PathDependencyChanged { path: RepoPath, name: String },
     /// A file that changes how every crate builds, and the change could not
     /// be narrowed.
     WorkspaceGlobal { path: RepoPath },
@@ -115,6 +118,14 @@ impl<'a> Reach<'a> {
                 let path = &file.path;
                 match &file.kind {
                     FileKind::Outside => {}
+                    FileKind::PathDependency { name, .. } => {
+                        if names.contains(name) {
+                            reasons.insert(ReachReason::PathDependencyChanged {
+                                path: path.clone(),
+                                name: name.clone(),
+                            });
+                        }
+                    }
                     FileKind::WorkspaceGlobal if lockfile.as_ref() == Some(path) => {
                         reasons.extend(self.lock_reasons(package, &names, path));
                     }

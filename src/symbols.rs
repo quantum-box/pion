@@ -134,6 +134,10 @@ fn bracket_group(text: &str) -> Option<(&str, &str)> {
 pub struct TestName(String);
 
 impl TestName {
+    pub fn new(name: String) -> Self {
+        Self(name)
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -207,6 +211,11 @@ pub struct ReferenceGraph {
     callables: BTreeMap<String, BTreeSet<SymbolId>>,
     /// Crates the graph knows it is missing records for.
     unrecorded: BTreeSet<PackageName>,
+    /// File -> the package whose binaries and tests alone define things in
+    /// it, or `None` once a library or a second package uses it. Only
+    /// compiler records tell these apart.
+    targets: BTreeMap<RepoPath, Option<PackageName>>,
+    defined_outside_library: BTreeSet<RepoPath>,
     /// rustc's CharPos counts characters. rust-analyzer's SCIP columns count bytes.
     character_columns: bool,
 }
@@ -402,6 +411,30 @@ impl ReferenceGraph {
         }
         for record in &records.crates {
             let package = graph.package(&record.package);
+            // A binary that shares the library's crate name counts as the
+            // library, as does a unit whose crate name is unknown.
+            let outside = package.clone().filter(|package| {
+                record.crate_name().is_some_and(|name| {
+                    graph
+                        .library(package)
+                        .is_none_or(|(library, _)| library != name)
+                })
+            });
+            let mentioned = record.mentions.iter().map(|m| m.file.as_str());
+            let defined = record.definitions.iter().filter_map(|d| d.file.as_deref());
+            for file in defined.clone().chain(mentioned) {
+                if let Some(path) = graph.repo_path(file) {
+                    let owner = built.targets.entry(path).or_insert_with(|| outside.clone());
+                    if *owner != outside {
+                        *owner = None;
+                    }
+                }
+            }
+            if outside.is_some() {
+                built
+                    .defined_outside_library
+                    .extend(defined.filter_map(|file| graph.repo_path(file)));
+            }
             let local = record
                 .crate_name()
                 .filter(|name| shared.contains(name))
@@ -684,6 +717,13 @@ impl ReferenceGraph {
     /// inside them is unknown, so they cannot be narrowed.
     pub fn unrecorded(&self) -> &BTreeSet<PackageName> {
         &self.unrecorded
+    }
+
+    /// Whether the records place `path` only in binaries and tests of
+    /// `package`. `None` when no record mentions the file.
+    pub(crate) fn outside_library(&self, package: &PackageName, path: &RepoPath) -> Option<bool> {
+        let owner = self.targets.get(path)?;
+        Some(owner.as_ref() == Some(package) && self.defined_outside_library.contains(path))
     }
 
     /// The files the index covers.

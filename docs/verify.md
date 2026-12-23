@@ -99,7 +99,25 @@ documentation = ["README.md", "docs"]
 "src/space/map.ts" = ["checks", "comparison", "narrowing"]
 ```
 
-Only declared Markdown documents can leave the Rust scope. Pion checks for
+Declared Markdown documents can leave the Rust scope. So can Markdown in the
+directory of a root package, outside its `src`, `tests`, `benches` and
+`examples`, without a declaration: Cargo assigns those files to the root
+package only because it shares the workspace directory. Such a document stays
+an input when a source that uses `CARGO_MANIFEST_DIR`, `read_dir`, `WalkDir`
+or `include_dir` names one of its directories. A test that walks the whole
+repository without naming them is not detected.
+
+A changed file of a local package outside the workspace, a path dependency or
+a `[patch]` target, selects every crate built from that package.
+
+With compiler references recorded at the base (`--refs-revision base`), two
+more changes stay narrow. A test added between existing items runs by name
+when it is a plain `#[test]` (or `*::test`) function that cannot change code
+outside itself. A fallback confined to a package's binaries and tests runs
+that package without its library dependents. A test in another package that
+starts one of those binaries by its path is not detected.
+
+For both cases Pion checks for
 direct Rust reads, include macros and build script references. An unknown
 target keeps the broader scope. These declarations are assumptions about
 the project. Review them when a build script, generated input, dynamic path

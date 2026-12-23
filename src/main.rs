@@ -594,6 +594,9 @@ fn describe_reach(reason: &ReachReason) -> String {
         ReachReason::WorkspaceDependencyChanged { name } => {
             format!("workspace dependency changed: {name}")
         }
+        ReachReason::PathDependencyChanged { path, name } => {
+            format!("local dependency {name} changed: {path}")
+        }
         ReachReason::WorkspaceGlobal { path } => format!("changes every build: {path}"),
     }
 }

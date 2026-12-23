@@ -22,6 +22,9 @@ pub enum FileKind {
     CrateData { package: PackageName },
     /// A file that changes how every crate builds.
     WorkspaceGlobal,
+    /// A file of a local package outside the workspace: a path dependency or
+    /// a `[patch]` target.
+    PathDependency { name: String, version: String },
     /// A file no workspace crate owns.
     Outside,
 }
@@ -33,7 +36,7 @@ impl FileKind {
             Self::RustSource { package }
             | Self::CrateManifest { package }
             | Self::CrateData { package } => Some(package),
-            Self::WorkspaceGlobal | Self::Outside => None,
+            Self::WorkspaceGlobal | Self::PathDependency { .. } | Self::Outside => None,
         }
     }
 }
@@ -85,12 +88,26 @@ const GLOBAL_FILES: [&str; 5] = [
 const GLOBAL_DIRS: [&str; 1] = [".cargo"];
 
 fn classify_path(path: &RepoPath, graph: &WorkspaceGraph) -> FileKind {
+    if graph.workspace_relative(path).is_none()
+        && let Some((name, version)) = graph.path_dependency_of(path)
+    {
+        return FileKind::PathDependency {
+            name: name.to_owned(),
+            version: version.to_owned(),
+        };
+    }
     let Some(in_workspace) = graph.workspace_relative(path) else {
         return FileKind::Outside;
     };
     let is_global_dir = GLOBAL_DIRS.iter().any(|dir| in_workspace.starts_with(dir));
     if is_global_dir || GLOBAL_FILES.contains(&in_workspace.as_str()) {
         return FileKind::WorkspaceGlobal;
+    }
+    if let Some((name, version)) = graph.path_dependency_of(path) {
+        return FileKind::PathDependency {
+            name: name.to_owned(),
+            version: version.to_owned(),
+        };
     }
     let Some(package) = graph.owner_of(path) else {
         return FileKind::Outside;

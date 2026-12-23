@@ -19,6 +19,8 @@ pub(crate) fn detect(
     head: Option<&Revision>,
 ) -> Result<InputRoles, Failure> {
     let mut roles = declarations(graph, changes);
+    let unclaimed = unclaimed_documents(graph, changes);
+    roles.documentation.extend(unclaimed.iter().cloned());
     if roles.documentation.is_empty() && roles.integrations.is_empty() {
         return Ok(roles);
     }
@@ -38,18 +40,95 @@ pub(crate) fn detect(
         let Ok(text) = std::fs::read_to_string(root.join(path.as_path())) else {
             return Ok(InputRoles::default());
         };
-        check_consumers(&mut roles, path, &text);
+        // A vendored crate's `include_str!("../README.md")` names its own.
+        let vendored = graph
+            .path_dependency_directories()
+            .find(|dir| path.as_path().starts_with(dir));
+        let own = |doc: &RepoPath| {
+            vendored.is_none_or(|dir| doc.as_path().starts_with(dir) || !unclaimed.contains(doc))
+        };
+        check_consumers(&mut roles, path, &text, own);
+        roles
+            .documentation
+            .retain(|doc| !unclaimed.contains(doc) || !lists_directory(&text, doc));
     }
     Ok(roles)
 }
 
-fn check_consumers(roles: &mut InputRoles, path: &RepoPath, text: &str) {
+/// Markdown in the root package's directory that is no part of its sources.
+/// Cargo assigns it to that package only because the directory is also the
+/// workspace's: no declaration is needed to leave it out, only no reader.
+fn unclaimed_documents(graph: &WorkspaceGraph, changes: &ChangeSet) -> BTreeSet<RepoPath> {
+    let unclaimed = |file: &&pion::ChangedFile| {
+        let FileKind::CrateData { package } = &file.kind else {
+            return false;
+        };
+        let Some(dir) = graph.directory_of(package) else {
+            return false;
+        };
+        let declared_input = graph.input_metadata(package).is_some_and(|(dir, config)| {
+            file.path
+                .as_path()
+                .strip_prefix(&dir)
+                .is_ok_and(|relative| !config["test-inputs"][relative.as_str()].is_null())
+        });
+        graph.is_root_directory(dir)
+            && file.path.as_path().extension() == Some("md")
+            && !declared_input
+            && !file.path.as_path().strip_prefix(dir).is_ok_and(|inside| {
+                ["src", "tests", "benches", "examples"]
+                    .iter()
+                    .any(|sources| inside.starts_with(sources))
+            })
+    };
+    changes
+        .files()
+        .iter()
+        .filter(unclaimed)
+        .map(|file| file.path.clone())
+        .collect()
+}
+
+/// Whether a source that looks up files from its crate or lists directories
+/// names a directory holding `doc`.
+fn lists_directory(text: &str, doc: &RepoPath) -> bool {
+    if !["CARGO_MANIFEST_DIR", "read_dir", "WalkDir", "include_dir"]
+        .iter()
+        .any(|marker| text.contains(marker))
+    {
+        return false;
+    }
+    let Ok(file) = crate::source::syntax(text) else {
+        return true;
+    };
+    let mut inputs = Inputs::default();
+    inputs.visit_file(&file);
+    doc.as_path()
+        .ancestors()
+        .skip(1)
+        .filter_map(Utf8Path::file_name)
+        .any(|dir| {
+            inputs
+                .references
+                .iter()
+                .any(|s| s.split(['/', '\\', '"']).any(|part| part == dir))
+        })
+}
+
+fn check_consumers(
+    roles: &mut InputRoles,
+    path: &RepoPath,
+    text: &str,
+    own: impl Fn(&RepoPath) -> bool,
+) {
     let source = Source {
         path,
         text,
         inputs: OnceCell::new(),
     };
-    roles.documentation.retain(|doc| !source.reads(doc));
+    roles
+        .documentation
+        .retain(|doc| !own(doc) || !source.reads(doc));
     roles.integrations.retain(|test, _| {
         if test != path && test.as_path().extension() == Some("rs") && source.shared(test) {
             roles.shared_roots.insert(test.clone());

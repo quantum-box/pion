@@ -53,6 +53,15 @@ impl Selection {
 pub enum Reason {
     /// A file of the crate changed.
     FileChanged { path: RepoPath },
+    /// A file of a local package outside the workspace changed, and the
+    /// crate is built from that package.
+    PathDependencyChanged {
+        path: RepoPath,
+        name: String,
+        features: Vec<String>,
+    },
+    /// The change adds this test, which the recorded references predate.
+    TestAdded { test: TestName },
     /// Cargo test root or explicit test input, isolated to these executables.
     IntegrationTarget {
         path: RepoPath,
@@ -300,7 +309,8 @@ fn assemble(
         let features = reasons
             .iter()
             .filter_map(|reason| match reason {
-                Reason::DependsOnExternal { features, .. } => Some(features),
+                Reason::DependsOnExternal { features, .. }
+                | Reason::PathDependencyChanged { features, .. } => Some(features),
                 _ => None,
             })
             .flatten()
@@ -351,7 +361,12 @@ pub struct InputRoles {
     pub integrations: BTreeMap<RepoPath, BTreeSet<String>>,
     /// These roots also feed other executables. An index may list only one instance.
     pub shared_roots: BTreeSet<RepoPath>,
+    /// Files that do not exist at the base revision.
+    pub added: BTreeSet<RepoPath>,
 }
+
+/// Tests the change adds, which no record of the base revision knows.
+pub type AddedTests = BTreeMap<PackageName, BTreeSet<TestName>>;
 
 /// Builds a [`TestPlan`]. Each optional input narrows the plan further;
 /// without any, a changed crate and its dependents run all their tests.
@@ -366,6 +381,7 @@ pub struct Planner<'a> {
     roles: Option<&'a InputRoles>,
     scopes: Scopes,
     observed: Option<Observations>,
+    added_tests: AddedTests,
 }
 
 impl<'a> Planner<'a> {
@@ -381,7 +397,14 @@ impl<'a> Planner<'a> {
             roles: None,
             scopes: Scopes::new(),
             observed: None,
+            added_tests: AddedTests::new(),
         }
+    }
+
+    /// Runs tests the change adds by name.
+    pub fn with_added_tests(mut self, tests: AddedTests) -> Self {
+        self.added_tests = tests;
+        self
     }
 
     pub fn with_observations(mut self, data: Observations) -> Self {
@@ -455,7 +478,9 @@ impl<'a> Planner<'a> {
             .unwrap_or_default();
         self.check_coverage(&reached, &production, &mut origins, &mut whole);
 
-        for (package, dependency) in self.graph.affected_by(&origins)? {
+        let mut spreading = origins.clone();
+        spreading.retain(|package| !self.leaves_library_alone(package, changes));
+        for (package, dependency) in self.graph.affected_by(&spreading)? {
             if let Dependency::DependsOn(origin) = dependency {
                 whole
                     .entry(package)
@@ -467,6 +492,15 @@ impl<'a> Planner<'a> {
         self.include_unrecorded(&narrowed_crates, &mut whole)?;
         // Observations can add tests but never suppress a static coverage fallback.
         self.record_tests(&reached, &mut tests, &mut whole);
+        for (package, names) in &self.added_tests {
+            let traced = tests.entry(package.clone()).or_default();
+            for test in names {
+                traced.paths.entry(test.clone()).or_default();
+                traced
+                    .reasons
+                    .insert(Reason::TestAdded { test: test.clone() });
+            }
+        }
 
         let scenario_origins = if self.scenarios.is_empty() {
             BTreeMap::new()
@@ -492,6 +526,39 @@ impl<'a> Planner<'a> {
         })
     }
 
+    /// Whether every changed file of `package` is proven to be outside its
+    /// library, the only part another crate is built from: recorded in its
+    /// binaries and tests alone, or new without any change to the library
+    /// that could declare it.
+    fn leaves_library_alone(&self, package: &PackageName, changes: &ChangeSet) -> bool {
+        let Some(narrowing) = &self.narrowing else {
+            return false;
+        };
+        if narrowing.symbols.unrecorded().contains(package) {
+            return false;
+        }
+        let library_root = self.graph.library(package).and_then(|(_, root)| root);
+        changes
+            .files()
+            .iter()
+            .filter(|file| file.kind.package() == Some(package))
+            .filter(|file| {
+                self.roles
+                    .is_none_or(|roles| !roles.documentation.contains(&file.path))
+            })
+            .all(|file| {
+                matches!(file.kind, FileKind::RustSource { .. })
+                    && library_root.as_ref() != Some(&file.path)
+                    && narrowing
+                        .symbols
+                        .outside_library(package, &file.path)
+                        .unwrap_or_else(|| {
+                            self.roles
+                                .is_some_and(|roles| roles.added.contains(&file.path))
+                        })
+            })
+    }
+
     fn collect_files(&self, changes: &ChangeSet) -> Result<Affected, WorkspaceError> {
         let mut affected = Affected::default();
         // Scenario files are handled by select_scenarios, independently of Rust targets.
@@ -504,6 +571,9 @@ impl<'a> Planner<'a> {
             match &file.kind {
                 FileKind::WorkspaceGlobal => self.global_input(path, &mut affected.whole)?,
                 FileKind::Outside => affected.uncovered.push(path.clone()),
+                FileKind::PathDependency { name, version } => {
+                    self.path_input(path, name, version, &mut affected.whole)?
+                }
                 FileKind::CrateManifest { package } => affected.whole_input(package, path),
                 FileKind::CrateData { .. }
                     if self.roles.is_some_and(|r| r.documentation.contains(path)) =>
@@ -532,6 +602,42 @@ impl<'a> Planner<'a> {
                     cause: cause.clone(),
                 });
             }
+        }
+        Ok(())
+    }
+
+    /// Every crate built from the local package, with the features that
+    /// takes. A package the graph cannot resolve selects everything.
+    fn path_input(
+        &self,
+        path: &RepoPath,
+        name: &str,
+        version: &str,
+        whole: &mut Whole,
+    ) -> Result<(), WorkspaceError> {
+        let shipped = match self.deployables {
+            Some(packages) => Some(self.graph.shipped(packages)?),
+            None => None,
+        };
+        let dependents = self
+            .graph
+            .dependents_of_external(name, version, shipped.as_ref())?;
+        let Some(dependents) = dependents else {
+            return self.global_input(path, whole);
+        };
+        for (dependent, activation) in dependents {
+            let features = match activation {
+                Activation::Default => Vec::new(),
+                Activation::Features(features) => features,
+            };
+            whole
+                .entry(dependent)
+                .or_default()
+                .insert(Reason::PathDependencyChanged {
+                    path: path.clone(),
+                    name: name.to_owned(),
+                    features,
+                });
         }
         Ok(())
     }

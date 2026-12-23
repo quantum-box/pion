@@ -402,6 +402,20 @@ pub(super) fn describe(reason: &Reason) -> String {
             "depends on: {name} {version} (Cargo.lock), optional: enabled by feature {}",
             features.join(", ")
         ),
+        Reason::PathDependencyChanged {
+            path,
+            name,
+            features,
+        } if features.is_empty() => format!("depends on: {name} (changed: {path})"),
+        Reason::PathDependencyChanged {
+            path,
+            name,
+            features,
+        } => format!(
+            "depends on: {name} (changed: {path}), optional: enabled by feature {}",
+            features.join(", ")
+        ),
+        Reason::TestAdded { test } => format!("added test: {test}"),
         Reason::DependsOnWorkspaceDependency { name } => {
             format!("workspace dependency changed: {name}")
         }
