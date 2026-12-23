@@ -1,7 +1,7 @@
 # Short feedback loops for Rust
 
 `cargo pion verify` turns a Git diff into an ordered list of commands. Start in a
-Git checkout with a lockfile, the [source build](usage.md#from-source) and Clippy.
+Git checkout with a lockfile, [pion v0.2.1 or later](usage.md#release-binaries) and Clippy.
 The command previews the plan unless you pass `--execute`. Only execute in
 workspaces you trust. Cargo can run build scripts, proc macros and tests.
 

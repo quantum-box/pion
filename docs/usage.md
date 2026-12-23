@@ -14,13 +14,13 @@ Each release has prebuilt binaries for Linux (x86_64 and aarch64) and macOS
 download against it:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/quantum-box/pion/v0.2.0/scripts/install.sh \
-  | PION_VERSION=v0.2.0 sh
+curl -fsSL https://raw.githubusercontent.com/quantum-box/pion/v0.2.1/scripts/install.sh \
+  | PION_VERSION=v0.2.1 sh
 ```
 
 | Variable | Meaning |
 | --- | --- |
-| `PION_VERSION` | Release to install, such as `v0.2.0`. Default: `latest` |
+| `PION_VERSION` | Release to install, such as `v0.2.1`. Default: `latest` |
 | `PION_INSTALL_DIR` | Where the binaries go. Default: `$CARGO_HOME/bin` or `~/.cargo/bin` when `CARGO_HOME` is unset |
 | `PION_RUSTC_NIGHTLY` | Also install `pion-rustc` built for this nightly, such as `nightly-2026-06-04` |
 
@@ -32,10 +32,10 @@ own library, so it must match the nightly that builds your workspace. See
 ### In GitHub Actions
 
 ```yaml
-- uses: quantum-box/pion@ecffa7483268ccc100df08377bf3a911d0acc197 # v0.2.0
+- uses: quantum-box/pion@f5a6f33a03d1d88e9345ba43e25ee30ead8929ba # installer for v0.2.1
   id: pion
   with:
-    version: v0.2.0
+    version: v0.2.1
     rustc-nightly: nightly-2026-06-04   # omit to install cargo-pion only
 
 - run: rustup toolchain install nightly-2026-06-04 --profile minimal
@@ -53,7 +53,7 @@ The action is listed as Setup pion on GitHub Marketplace. A release tag
 installs that release by default. [Setup pion on GitHub Marketplace](https://github.com/marketplace/actions/setup-pion).
 
 ```yaml
-- uses: quantum-box/pion@v0.2.0
+- uses: quantum-box/pion@v0.2.1
 ```
 
 For a workflow that guards a deployment, pin the action to a commit and
@@ -86,7 +86,7 @@ cargo install --locked --git https://github.com/quantum-box/pion cargo-pion
 ```
 
 Later, `cargo pion self-update` runs that same build and puts the new
-binary in the `bin` directory of the running one. `--tag v0.2.0` installs
+binary in the `bin` directory of the running one. `--tag v0.2.1` installs
 a release instead of the latest commit, and `--force` rebuilds a build
 that is already installed. It builds from source, so it needs the same
 toolchain as above.
@@ -480,7 +480,7 @@ function groups, shared state, responsibilities and data flow evidence.
 The [agent guide](agent.md) explains `--format agent`, `--suggestions`,
 `--responsibilities` and `improve`.
 
-Use a [source build](#from-source) and a fresh index of the same workspace.
+Use a fresh index of the same workspace.
 `insights` examines indexed code even when the working tree is clean. It
 doesn't run tests or change the plan.
 

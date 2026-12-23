@@ -71,7 +71,7 @@ jobs:
       run:
         shell: bash
     env:
-      PION_VERSION: v0.2.0
+      PION_VERSION: v0.2.1
       PION_TOOLCHAIN: ${{ inputs.rustc-nightly }}
       PION_TARGET: ${{ inputs.target }}
       PION_WORKSPACE: ${{ inputs.workspace }}
@@ -137,7 +137,7 @@ jobs:
           lookup-only: ${{ github.event_name == 'push' }}
       - name: Install Pion
         if: github.event_name == 'pull_request' || steps.refs.outputs.cache-hit != 'true'
-        uses: quantum-box/pion@ecffa7483268ccc100df08377bf3a911d0acc197 # v0.2.0
+        uses: quantum-box/pion@f5a6f33a03d1d88e9345ba43e25ee30ead8929ba # v0.2.1
         id: pion
         with:
           version: ${{ env.PION_VERSION }}
