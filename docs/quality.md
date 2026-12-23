@@ -1,6 +1,6 @@
 # Reviewing a change
 
-Start with a [source build](usage.md#from-source) and a Git checkout.
+Start with pion v0.2.1 or later and a Git checkout.
 The default review needs only a fresh index. Add evidence as you collect
 it. All examples use the current working tree, including edits to tracked
 files. The commands that copy sources require `--include-untracked` to

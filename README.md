@@ -28,8 +28,8 @@ Install the [prebuilt CLI](https://github.com/quantum-box/pion/releases) on Linu
 archive against `SHA256SUMS`.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/quantum-box/pion/v0.2.0/scripts/install.sh \
-  | PION_VERSION=v0.2.0 sh
+curl -fsSL https://raw.githubusercontent.com/quantum-box/pion/v0.2.1/scripts/install.sh \
+  | PION_VERSION=v0.2.1 sh
 ```
 
 From a Git checkout of your Rust workspace, compare the working tree with
@@ -140,7 +140,7 @@ models and specifications. Each verifier owns its verdict.
 ## GitHub Actions
 
 ```yaml
-- uses: quantum-box/pion@v0.2.0
+- uses: quantum-box/pion@v0.2.1
 - run: cargo pion plan --base "$BASE_SHA" --format github-output >> "$GITHUB_OUTPUT"
   id: plan
 ```
@@ -157,7 +157,7 @@ crates, and drill into files and references. [See the workspace map options](doc
 
 ## Review dependencies and tests
 
-With a [source build](docs/usage.md#from-source), follow a function to its
+Follow a function to its
 dependents, Rust tests and API scenarios. Find a test whose removal would
 leave functions without a known Rust test path. Inspect a cycle and try
 removing an edge without editing the code.
